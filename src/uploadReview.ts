@@ -178,6 +178,20 @@ export function reviewProblems(
     problems.push("标签识别尚未完成");
   if (v.tagStatus === "失败" && !item.manualTagging)
     problems.push("请重试打标或人工完成标签核对");
+  // 必填维度缺值：归档前必须补齐，提示具体是哪几项。
+  const missingRequired = s.tags
+    .filter((dim) => !dim.parentId && dim.enabled && dim.required)
+    .filter((dim) =>
+      dim.kind === "enum"
+        ? !((v.fields?.[dim.id]?.length ?? 0) > 0)
+        : !v.tags.some((binding) => {
+            const tag = s.tags.find((t) => t.id === binding.tagId);
+            return tag?.parentId === dim.id;
+          }),
+    )
+    .map((dim) => dim.name);
+  if (missingRequired.length)
+    problems.push(`必填未补：${missingRequired.join("、")}`);
   if (
     v.tags.some(
       (b) =>

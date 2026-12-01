@@ -24,6 +24,8 @@ export interface TagImportRow {
   enabled: boolean;
   external: boolean;
   aliases?: string[];
+  /** 层级：上级取值的名称，必须与自己在同一维度。 */
+  parentValueName?: string;
   kind?: "taxonomy" | "enum";
   cardinality?: Cardinality;
   scope?: "material" | "page" | "both";
@@ -86,6 +88,7 @@ const valueHeaders = [
   "维度名称",
   "取值",
   "别名",
+  "上级取值",
   "排序",
   "仅规则产生",
   "启用",
@@ -193,6 +196,7 @@ export async function writeTagWorkbook(
       nameOf(value.parentId || undefined),
       value.name,
       listCell(value.aliases),
+      nameOf(value.parentValueId),
       value.order ?? "",
       yesNo(value.derivedOnly),
       yesNo(value.enabled),
@@ -282,7 +286,7 @@ export async function readTagWorkbook(
   });
   readRows(valueSheet, valueHeaders, (cells, formula, index) => {
     const aliases = parseAliasCell(cells[4] || "");
-    const invalid = [cells[7], cells[8]].some(
+    const invalid = [cells[8], cells[9]].some(
       (value) => !["是", "否"].includes(value),
     );
     return {
@@ -293,10 +297,11 @@ export async function readTagWorkbook(
       parentName: cells[2] || undefined,
       name: cells[3],
       aliases,
-      order: cells[5] ? Number(cells[5]) : undefined,
-      derivedOnly: cells[6] === "是",
-      enabled: cells[7] === "是",
-      external: cells[8] === "是",
+      parentValueName: cells[5] || undefined,
+      order: cells[6] ? Number(cells[6]) : undefined,
+      derivedOnly: cells[7] === "是",
+      enabled: cells[8] === "是",
+      external: cells[9] === "是",
       error: formula
         ? "请填写文本，不支持公式"
         : invalid
@@ -385,6 +390,13 @@ export function previewTagImport(
         if (!actionDimension) throw new Error("目标维度不存在");
         if (triggerDimension.id === actionDimension.id)
           throw new Error("触发维度与目标维度不能相同");
+        if (
+          actionDimension.kind !== "enum" &&
+          actionDimension.scope === "page"
+        )
+          throw new Error(
+            `作用域为“页级”的维度不能作为规则结果：${spec.actionDimension}`,
+          );
         const triggerValues = spec.triggerValues.map((name) => {
           const value = valueByName(triggerDimension.id, name);
           if (!value) throw new Error(`触发取值不存在：${name}`);
@@ -520,6 +532,14 @@ export function previewTagImport(
             }
           : {
               derivedOnly: row.derivedOnly || undefined,
+              // 上级必须同维度，且自己不能再挂上级，保证层级只有一层。
+              parentValueId: (() => {
+                if (!row.parentValueName) return undefined;
+                const target = valueByName(parent?.id || old?.parentId || "", row.parentValueName);
+                return target && !target.parentValueId && target.id !== (old?.id || row.id)
+                  ? target.id
+                  : undefined;
+              })(),
               order: Number.isFinite(row.order) ? row.order : old?.order,
             }),
       };

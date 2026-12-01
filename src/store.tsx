@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from "react";
 import { seedState } from "./seed";
-import { migrateState } from "./migration";
+import { migrateState, prepareHierarchy } from "./migration";
 import { prepareWorkspace } from "./workflow";
 import { availableTag } from "./taxonomy";
 import { matchingResult } from "./tagMatching";
@@ -37,7 +37,8 @@ import {
   type Notice,
   type Task,
 } from "./model";
-const key = "hengrui-cms-state-v1";
+// v3：状态口径收敛（解析态只留在待归档），旧演示数据不再沿用。
+const key = "hengrui-cms-state-v3";
 type Log = AuditInput;
 interface API {
   state: State;
@@ -63,7 +64,9 @@ function preparePersisted(value: unknown) {
       prepareCollection(
         prepareSimplification(
           prepareRecommendations(
-            prepareAdministration(prepareWorkspace(migrateState(value))),
+            prepareAdministration(
+              prepareHierarchy(prepareWorkspace(migrateState(value))),
+            ),
           ),
         ),
       ),
@@ -88,7 +91,7 @@ function initial() {
   } catch (error) {
     loadFailure = error instanceof Error ? error.message : "原型数据无法读取";
   }
-  return preparePersisted(seedState());
+  return preparePersisted(seedState({ demoBatches: true }));
 }
 
 export function CMSProvider({ children }: { children: ReactNode }) {
@@ -406,6 +409,23 @@ export function CMSProvider({ children }: { children: ReactNode }) {
     </Context.Provider>
   );
 }
+/**
+ * 清空本地演示数据，回到初始种子。仅供原型演示与排障使用。
+ * 只删本应用自己的键，不动同一域名下的其他数据。
+ */
+export function resetDemoData() {
+  for (const name of [
+    key,
+    key + "-schema1-backup",
+    "hengrui-cms-state-v2",
+    "hengrui-cms-state-v2-schema1-backup",
+  ])
+    localStorage.removeItem(name);
+  sessionStorage.removeItem("hengrui-cms-library-scroll");
+  location.hash = "#/workbench";
+  location.reload();
+}
+
 export function useCMS() {
   const ctx = useContext(Context);
   if (!ctx) throw new Error("CMSProvider required");

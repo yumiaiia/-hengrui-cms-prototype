@@ -32,7 +32,7 @@ import {
   type Role,
   type User,
 } from "../model";
-import { useCMS } from "../store";
+import { resetDemoData, useCMS } from "../store";
 import {
   deleteManagedRole,
   menuOptions as menus,
@@ -66,6 +66,7 @@ export default function Administration() {
     enabled?: boolean;
   }>();
   const [confirmError, setConfirmError] = useState("");
+  const [resetting, setResetting] = useState(false);
   if (!user || !can("admin") || !role?.menus.includes("admin"))
     return (
       <Empty
@@ -663,6 +664,36 @@ export default function Administration() {
               {confirmError}
             </p>
           ) : null}
+        </Dialog>
+      ) : null}
+
+      <footer className="admin-footer">
+        <button
+          type="button"
+          className="admin-footer-link"
+          onClick={() => setResetting(true)}
+        >
+          重置演示数据
+        </button>
+      </footer>
+
+      {resetting ? (
+        <Dialog
+          title="重置演示数据"
+          onClose={() => setResetting(false)}
+          footer={
+            <>
+              <Button onClick={() => setResetting(false)}>取消</Button>
+              <Button variant="danger" onClick={() => resetDemoData()}>
+                确认重置
+              </Button>
+            </>
+          }
+        >
+          <p>
+            将清空本浏览器中保存的全部改动，恢复到初始演示数据：标签与字典、派生规则、内容与审批记录、操作日志。
+          </p>
+          <p className="muted admin-confirm-copy">此操作不可撤销。</p>
         </Dialog>
       ) : null}
     </div>

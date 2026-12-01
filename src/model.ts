@@ -1,5 +1,7 @@
 import { moduleForPermission } from "./permissions";
 export type Kind = "PDF" | "PPT" | "Word" | "图片" | "视频" | "网页";
+/** 异步任务/文件解析进度。只在待归档批次与任务记录中出现；
+ *  已归档的正式版本恒为「完成」，不会出现排队中、处理中或失败。 */
 export type Process = "排队中" | "处理中" | "完成" | "部分失败" | "失败";
 export type Permission =
   | "upload"
@@ -108,6 +110,9 @@ export interface Version {
   confirmedBy?: string;
   archivedAt?: string;
   process: Process;
+  /** 标签识别进度。待归档阶段可为 待打标 / 打标中 / 失败；
+   *  归档后只保留 已完成（无待办）或 未匹配（仍有推荐标签待处理），
+   *  后者是待办提示，不是处理中状态。 */
   tagStatus: "待打标" | "打标中" | "已完成" | "未匹配" | "失败";
   tags: Binding[];
   tagExclusions?: TagExclusion[];
@@ -182,6 +187,9 @@ export interface Tag {
   external: boolean;
   /** 打标别名（如产品通用名），与名称一起参与 AI 匹配。 */
   aliases?: string[];
+  /** 层级：同维度内的上级取值，只允许一层（上级自己不能再有上级）。
+   *  父级本身仍是可选的值；层级只驱动选择时的分组与筛选继承。 */
+  parentValueId?: string;
   /** 仅由规则产生的取值：AI 与人工都不能直接打，只能被规则命中。 */
   derivedOnly?: boolean;
   /** 展示与合并顺序；枚举字段的档位也按它排（宽 → 窄）。 */
@@ -196,6 +204,10 @@ export interface Tag {
   fallbackId?: string;
   /** 人工能否修改规则结果；允许时人工永远优先于规则。 */
   humanEditable?: boolean;
+  /** 必填：归档前该维度必须至少有一个值，否则阻断并提示补充。 */
+  required?: boolean;
+  /** 打标确认页上默认展开核对；关闭时只占一行标题，点开才看。 */
+  expanded?: boolean;
 }
 /** 维度就是一棵标签树的根节点，方便沿用 parentId 结构。 */
 export type Dimension = Tag & { parentId: null };
@@ -403,6 +415,8 @@ export interface State {
   tags: Tag[];
   /** 派生规则：所有"触发 → 结果"都在这一处，不分散在取值上。 */
   rules: Rule[];
+  /** 层级结构对齐版本，用于旧数据一次性补齐 parentValueId。 */
+  hierarchyRevision?: number;
   suggestions: Suggestion[];
   tasks: Task[];
   articles: Article[];

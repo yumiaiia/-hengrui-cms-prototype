@@ -7,6 +7,7 @@ import {
 import { fileParsingFailed } from "./fileProcessing";
 import { VISIBILITY_FIELD, type Rule } from "./model";
 import { applyRules } from "./tagResults";
+import { expandIds } from "./hierarchy";
 import {
   current,
   expiryStatus,
@@ -27,13 +28,15 @@ export function matchesTags(
   selected: string[],
   tags: Tag[],
 ) {
+  // 选上级等于选它下面全部子类：筛"胸部肿瘤"能查出打了"非小细胞肺癌"的内容。
+  const targets = new Set(expandIds(tags, selected));
   const groups = [
     ...new Set(selected.map((id) => tags.find((t) => t.id === id)?.parentId)),
   ];
   return groups.every((parent) =>
     bindings.some(
       (b) =>
-        selected.includes(b.tagId) &&
+        targets.has(b.tagId) &&
         tags.find((t) => t.id === b.tagId)?.parentId === parent,
     ),
   );
@@ -175,6 +178,8 @@ export function prepareWorkspace(state: State): State {
   const obsoleteIds = new Set(
     s.tags
       .filter((t) => !t.parentId && obsolete.includes(t.name))
+      // 「目标受众」现在是正式字典，只清早期演示遗留的那一份，不能连新维度一起删。
+      .filter((t) => !referenceTags.some((r) => r.id === t.id))
       .flatMap((root) => [
         root.id,
         ...s.tags.filter((t) => t.parentId === root.id).map((t) => t.id),
@@ -301,17 +306,17 @@ export function prepareWorkspace(state: State): State {
 
 /** 旧演示标签 → 新维度取值（CSV 口径），迁移时改写已有绑定。 */
 const LEGACY_TAG_MAP: Record<string, [string, string]> = {
-  t1: ["产品", "卡瑞利珠单抗"],
+  t1: ["研究药物", "卡瑞利珠单抗"],
   t2: ["药物分类", "PD-1抑制剂"],
   t3: ["疾病领域", "非小细胞肺癌"],
   t4: ["疾病领域", "类风湿关节炎"],
   t5: ["内容类型", "文献解读"],
-  t6: ["治疗方案", "免疫联合化疗"],
-  t7: ["内容主题", "疾病预防"],
-  t8: ["内容主题", "循证医学"],
+  t6: ["治疗方式", "免疫联合化疗"],
+  t7: ["内容主题", "流行病与预防"],
+  t8: ["内容主题", "循证与真实世界证据"],
   t9: ["内容主题", "治疗"],
   t10: ["药物分类", "抗体药物"],
-  t11: ["治疗方案", "单药治疗"],
+  t11: ["治疗方式", "单药治疗"],
 };
 const LEGACY_AUDIENCES = ["未注册", "已注册待认证", "已认证"];
 /** 旧可见范围枚举值 → 新受众集合（旧枚举在迁移后会被字段配置取代）。 */

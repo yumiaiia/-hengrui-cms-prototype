@@ -1,6 +1,5 @@
 import { bindingName, originClass } from "../tagResults";
 import PendingUploads from "./PendingUploads";
-import { fileParsingFailed, reparseFile } from "../fileProcessing";
 import { PhaseTwoNote } from "../components/PhaseTwoNote";
 import { TagFilter } from "../components/TagFilter";
 import { lazy, useEffect, useMemo, useState } from "react";
@@ -50,8 +49,8 @@ type Filters = {
   source: string;
   expiry: string;
   approval: string;
-  process: string;
-  tagStatus: string;
+  /** 已归档内容的待办：是否有待处理的推荐标签。 */
+  recommendation: string;
   lifecycle: string;
   visibility: string;
   tags: string[];
@@ -63,8 +62,7 @@ const defaults: Filters = {
   source: "",
   expiry: "",
   approval: "",
-  process: "",
-  tagStatus: "",
+  recommendation: "",
   lifecycle: "正常",
   visibility: "",
   tags: [],
@@ -84,18 +82,11 @@ export default function ContentLibrary() {
         ...(params.has("approval")
           ? { approval: params.get("approval") || "" }
           : {}),
-        ...(params.has("tagStatus")
-          ? { tagStatus: params.get("tagStatus") || "" }
-          : {}),
-        ...(params.has("process")
-          ? { process: params.get("process") || "" }
+        ...(params.has("recommendation")
+          ? { recommendation: params.get("recommendation") || "" }
           : {}),
         ...(params.has("expiry") ? { expiry: params.get("expiry") || "" } : {}),
       };
-      if (saved.tagStatus === "失败") {
-        saved.tagStatus = "";
-        saved.process = "异常";
-      }
       return saved;
     } catch {
       return defaults;
@@ -143,15 +134,14 @@ export default function ContentLibrary() {
           (!filters.source || v.source === filters.source) &&
           (!filters.expiry || expiryStatus(v) === filters.expiry) &&
           (!filters.approval || v.approval.mode === filters.approval) &&
-          (!filters.tagStatus || v.tagStatus === filters.tagStatus) &&
+          (!filters.recommendation ||
+            (filters.recommendation === "pending"
+              ? pendingRecommendationsForVersion(state, a).length > 0
+              : pendingRecommendationsForVersion(state, a).length === 0)) &&
           (!filters.visibility ||
             (filters.visibility === "未设置"
               ? !audiencesOf(v, state.tags).length
               : audiencesOf(v, state.tags).includes(filters.visibility))) &&
-          (!filters.process ||
-            (filters.process === "异常"
-              ? fileParsingFailed(v)
-              : v.process === filters.process)) &&
           q.includes(filters.q.toLowerCase()) &&
           matchesTags(
             v.tags.filter((b) => !b.page),
@@ -160,7 +150,7 @@ export default function ContentLibrary() {
           )
         );
       }),
-    [assets, filters, state.tags, state.users],
+    [assets, filters, state],
   );
   const hits = useMemo(
     () =>
@@ -223,26 +213,11 @@ export default function ContentLibrary() {
         ] || value
       : key === "visibility"
         ? `可见范围 ${value}`
-        : value;
-  function retryFile(assetId: string, version: number) {
-    try {
-      const asset = assets.find((a) => a.id === assetId);
-      if (
-        update(
-          (draft) => reparseFile(draft, assetId, version),
-          {
-            action: "重试解析任务",
-            object: asset?.code || "内容文件",
-            module: "内容库",
-          },
-          "edit",
-        )
-      )
-        toast("正在重新解析整份文件。");
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "重新解析失败");
-    }
-  }
+        : key === "recommendation"
+          ? value === "pending"
+            ? "有待处理推荐标签"
+            : "无待处理推荐标签"
+          : value;
   return (
     <div className="library-v3">
       <PageHeader
@@ -339,7 +314,7 @@ export default function ContentLibrary() {
                     {[...new Set(assets.map((a) => current(a).source))].map(
                       (v) => (
                         <option key={v} value={v}>
-                          {v === "未匹配" ? "有推荐标签" : v}
+                          {v}
                         </option>
                       ),
                     )}
@@ -356,31 +331,14 @@ export default function ContentLibrary() {
                     <option value="pending">待补充</option>
                   </select>
                 </Field>
-                <Field label="标签识别">
+                <Field label="推荐标签">
                   <select
-                    value={filters.tagStatus}
-                    onChange={(e) => change("tagStatus", e.target.value)}
+                    value={filters.recommendation}
+                    onChange={(e) => change("recommendation", e.target.value)}
                   >
                     <option value="">全部</option>
-                    {["待打标", "打标中", "已完成", "未匹配"].map((v) => (
-                      <option key={v} value={v}>
-                        {v === "未匹配" ? "有推荐标签" : v}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="文件解析">
-                  <select
-                    value={filters.process}
-                    onChange={(e) => change("process", e.target.value)}
-                  >
-                    <option value="">全部</option>
-                    {["排队中", "处理中", "完成", "失败"].map((v) => (
-                      <option key={v} value={v}>
-                        {v === "未匹配" ? "有推荐标签" : v}
-                      </option>
-                    ))}
-                    <option value="异常">需要处理</option>
+                    <option value="pending">有待处理推荐</option>
+                    <option value="none">无待处理推荐</option>
                   </select>
                 </Field>
                 <Field label="内容状态">
@@ -589,30 +547,6 @@ export default function ContentLibrary() {
                                 <small className="row-secondary">
                                   {a.code} · V{v.number}.0 · {v.source}
                                 </small>
-                                {fileParsingFailed(v) ? (
-                                  <div className="file-processing-actions">
-                                    <Badge>解析失败</Badge>
-                                    <Button
-                                      variant="ghost"
-                                      disabled={
-                                        !can("edit") ||
-                                        a.lifecycle !== "正常" ||
-                                        ["处理中", "排队中"].includes(v.process)
-                                      }
-                                      onClick={() => retryFile(a.id, v.number)}
-                                      aria-label={a.code + "重新解析整份文件"}
-                                    >
-                                      重新解析
-                                    </Button>
-                                  </div>
-                                ) : v.process !== "完成" ? (
-                                  <Badge>解析中</Badge>
-                                ) : v.tagStatus !== "已完成" &&
-                                  v.tagStatus !== "未匹配" ? (
-                                  <span className="row-secondary">
-                                    {v.tagStatus}
-                                  </span>
-                                ) : null}
                               </div>
                             </div>
                           </td>

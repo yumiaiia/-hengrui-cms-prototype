@@ -74,32 +74,38 @@ import { useTagCheck } from "../components/TagSimilarity";
 import { loadBlob } from "../storage";
 import { paginated } from "../workflow";
 
-type Filter = "all" | "pending" | "processing" | "confirmed" | "cancelled";
+type Filter = "all" | "pending" | "processing" | "fix" | "confirmed" | "cancelled";
 const processing = (i: StagedUploadItem) =>
   ["排队中", "处理中"].includes(i.v.process);
+/** 解析/抓取/匹配失败或页面失败：只能重试或取消，不能确认。 */
+const failedItem = (i: StagedUploadItem) =>
+  i.v.process === "失败" ||
+  i.v.process === "部分失败" ||
+  i.v.tagStatus === "失败" ||
+  Object.values(i.v.pageStates || {}).some((p) => p.status === "失败");
 const confirmed = (i: StagedUploadItem, state: State) =>
   activeItem(i) &&
   i.confirmedRevision === i.revision &&
   (!i.confirmedTags || i.confirmedTags === boundDefinitions(i.v, state.tags));
-function status(i: StagedUploadItem, state: State, tags = false) {
+/** 需处理：处理失败，或已确认但归档硬校验未通过。 */
+const needsFix = (i: StagedUploadItem) =>
+  activeItem(i) && !processing(i) && (!!i.archiveError || failedItem(i));
+/** 待确认：已完成、无失败、尚未确认。 */
+const readyToConfirm = (i: StagedUploadItem, state: State) =>
+  activeItem(i) && !processing(i) && !needsFix(i) && !confirmed(i, state);
+/** 批次明细状态只有一套词：处理中 → 待确认 → 已确认 → 已归档；
+ *  失败拆成「处理失败」（重试/取消）与「归档失败」（修完再归档）。 */
+function status(i: StagedUploadItem, state: State) {
   return i.cancelled
     ? "已取消"
     : i.archived
-      ? tags
-        ? "已更新"
-        : "已归档"
+      ? "已归档"
       : processing(i)
-        ? tags
-          ? "匹配中"
-          : "解析打标中"
+        ? "处理中"
         : i.archiveError
-          ? tags
-            ? "更新需处理"
-            : "归档需处理"
-          : i.v.process === "失败" || i.v.process === "部分失败"
-            ? tags
-              ? "匹配需重试"
-              : "解析失败"
+          ? "归档失败"
+          : failedItem(i)
+            ? "处理失败"
             : confirmed(i, state)
               ? "已确认"
               : "待确认";
@@ -134,19 +140,16 @@ export default function UploadReview({ id }: { id: string }) {
   const archived = batch.items.filter((i) => i.archived),
     working = batch.items.filter((i) => activeItem(i) && processing(i)),
     checked = batch.items.filter((i) => confirmed(i, state)),
-    waiting = batch.items.filter(
-      (i) => activeItem(i) && !processing(i) && !confirmed(i, state),
-    );
+    broken = batch.items.filter(needsFix),
+    waiting = batch.items.filter((i) => readyToConfirm(i, state));
   const shown = batch.items.filter(
     (i) =>
       filter === "all" ||
       (filter === "processing" && activeItem(i) && processing(i)) ||
+      (filter === "fix" && needsFix(i)) ||
       (filter === "confirmed" && confirmed(i, state)) ||
       (filter === "cancelled" && !!i.cancelled) ||
-      (filter === "pending" &&
-        activeItem(i) &&
-        !processing(i) &&
-        !confirmed(i, state)),
+      (filter === "pending" && readyToConfirm(i, state)),
   );
   const item =
     shown.find((i) => i.id === selected) ||
@@ -154,13 +157,7 @@ export default function UploadReview({ id }: { id: string }) {
     shown[0];
   const itemIndex = item ? batch.items.findIndex((i) => i.id === item.id) : -1;
   const nextReady = item
-    ? batch.items.find(
-        (i) =>
-          i.id !== item.id &&
-          activeItem(i) &&
-          !processing(i) &&
-          !confirmed(i, state),
-      )
+    ? batch.items.find((i) => i.id !== item.id && readyToConfirm(i, state))
     : undefined;
   const allArchived = !batch.items.some(activeItem);
   function choose(itemId: string) {
@@ -268,7 +265,7 @@ export default function UploadReview({ id }: { id: string }) {
           <div>
             <strong>
               {allArchived
-                ? `本批次已${tags ? "更新" : "归档"} ${archived.length} 份${cancelled.length ? `，已取消 ${cancelled.length} 份` : ""}`
+                ? `本批次已归档 ${archived.length} 份${cancelled.length ? `，已取消 ${cancelled.length} 份` : ""}`
                 : working.length
                   ? tags
                     ? "标签同步中，可先确认已完成的文件"
@@ -293,11 +290,16 @@ export default function UploadReview({ id }: { id: string }) {
           <span>
             <b>{waiting.length}</b>待确认
           </span>
+          {broken.length ? (
+            <span>
+              <b>{broken.length}</b>需处理
+            </span>
+          ) : null}
           <span>
             <b>{checked.length}</b>已确认
           </span>
           <span>
-            <b>{archived.length}</b>已{tags ? "更新" : "归档"}
+            <b>{archived.length}</b>已归档
           </span>
         </div>
       </div>
@@ -321,6 +323,9 @@ export default function UploadReview({ id }: { id: string }) {
             <option value="all">全部文件 ({batch.items.length})</option>
             <option value="pending">待确认 ({waiting.length})</option>
             <option value="processing">处理中 ({working.length})</option>
+            {broken.length ? (
+              <option value="fix">需处理 ({broken.length})</option>
+            ) : null}
             <option value="confirmed">已确认 ({checked.length})</option>
             {cancelled.length ? (
               <option value="cancelled">已取消 ({cancelled.length})</option>
@@ -360,7 +365,7 @@ export default function UploadReview({ id }: { id: string }) {
                       ) : null}
                     </span>
                   ) : null}
-                  <Badge>{status(i, state, tags)}</Badge>
+                  <Badge>{status(i, state)}</Badge>
                 </div>
                 {i.archived || confirmed(i, state) ? (
                   <Check size={15} className="confirmation-file-check" />
@@ -480,11 +485,7 @@ function ReviewFile({
   const pending = activeItem(item) && processing(item),
     archived = !!item.archived,
     isConfirmed = confirmed(item, state),
-    failed =
-      item.v.process === "失败" ||
-      item.v.process === "部分失败" ||
-      item.v.tagStatus === "失败" ||
-      Object.values(item.v.pageStates || {}).some((p) => p.status === "失败"),
+    failed = failedItem(item),
     locked =
       disabled ||
       pending ||
@@ -525,7 +526,7 @@ function ReviewFile({
         <div>
           <div className="confirmation-file-eyebrow">
             文件 {index} / {total}
-            <Badge>{status(item, state, tagsOnly)}</Badge>
+            <Badge>{status(item, state)}</Badge>
           </div>
           <h2>{item.v.title}</h2>
           <p>
@@ -718,17 +719,12 @@ function ReviewFile({
           ) : archived ? (
             <>
               <CheckCircle2 size={18} />
-              <span>
-                已{tagsOnly ? "更新" : "归档"} · V{item.archived!.version}
-              </span>
+              <span>已归档 · V{item.archived!.version}</span>
             </>
           ) : isConfirmed ? (
             <>
               <CheckCircle2 size={18} />
-              <span>
-                已确认，等待{tagsOnly ? "更新标签" : "归档"}
-                。修改结果后需要重新确认。
-              </span>
+              <span>已确认，等待归档。修改结果后需要重新确认。</span>
             </>
           ) : pending ? (
             <>
@@ -874,6 +870,8 @@ function ReviewTags({
   }>();
   const [recommendation, setRecommendation] = useState<string>();
   const [dialogError, setDialogError] = useState("");
+  /** 用户在确认页手动展开/收起的标签组；必填的组固定展开。 */
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const { checkTag, similarityDialog } = useTagCheck();
   const currentPage = scope === "page" ? page : undefined;
   const bindings = item.v.tags.filter((b) => b.page === currentPage);
@@ -885,7 +883,13 @@ function ReviewTags({
         .map((valueId) => state.tags.find((t) => t.id === valueId))
         .filter((tag): tag is (typeof state.tags)[number] => !!tag),
     }))
-    .filter((group) => group.values.length);
+    // 必填字典即使没有值也要出现，用来提示补充。
+    .filter((group) => group.values.length || group.field.required)
+    .sort(
+      (a, b) =>
+        Number(!!b.field.required && !b.values.length) -
+        Number(!!a.field.required && !a.values.length),
+    );
   function setFieldValues(fieldId: string, ids: string[]) {
     const nextFields = { ...(item.v.fields || {}), [fieldId]: ids };
     const nextManual = [...new Set([...(item.v.fieldsManual || []), fieldId])];
@@ -950,14 +954,25 @@ function ReviewTags({
               .map((value) => ({ field, value })),
           );
   const groups = state.tags
-    .filter((t) => t.parentId === null)
+    .filter((t) => t.parentId === null && t.enabled && t.kind !== "enum")
     .map((root) => ({
       root,
       tags: bindings.filter(
         (b) => state.tags.find((t) => t.id === b.tagId)?.parentId === root.id,
       ),
     }))
-    .filter((g) => g.tags.length);
+    // 有值的组要露出来核对；必填的组即使空着也占位，用来提示补充。
+    .filter((g) => g.tags.length || g.root.required);
+  /** 缺必填的组排最前，其余顺序不变。 */
+  const groupRank = (root: { required?: boolean }, tags: unknown[]) =>
+    root.required && !tags.length ? 0 : 1;
+  /** 必填固定展开；其余按「确认打标时」的设置，用户点过之后以点击为准。 */
+  const groupOpen = (
+    root: { id: string; required?: boolean; expanded?: boolean },
+    tags: unknown[],
+  ) =>
+    !!root.required ||
+    (openGroups[root.id] ?? (root.expanded !== false && tags.length > 0));
   const unknown = bindings.filter(
     (b) => !groups.some((g) => g.tags.includes(b)),
   );
@@ -1072,7 +1087,7 @@ function ReviewTags({
         <Tags size={16} />
         <h3>标签与属性</h3>
         <span>
-          {item.v.tags.length} 标签 · {enumFields.length} 属性
+          {item.v.tags.length} 标签 · {enumFields.length} 字典
           {tagsOnly && (addedCount || removedTags.length)
             ? ` · 本次 +${addedCount} −${removedTags.length}`
             : ""}
@@ -1136,6 +1151,12 @@ function ReviewTags({
                   <section className="tag-family" key={field.id}>
                     <h4>
                       {field.name}
+                      {field.required ? (
+                        <small className="req-mark">必填</small>
+                      ) : null}
+                      {field.required && !values.length ? (
+                        <small className="miss-mark">待补充</small>
+                      ) : null}
                       {manual ? <small>人工</small> : null}
                       {manual && field.humanEditable !== false ? (
                         <button
@@ -1175,9 +1196,33 @@ function ReviewTags({
                 );
               })
             : null}
-          {groups.map(({ root, tags }) => (
-            <section className="tag-family" key={root.id}>
-              <h4>{root.name}</h4>
+          {[...groups]
+            .sort((a, b) => groupRank(a.root, a.tags) - groupRank(b.root, b.tags))
+            .map(({ root, tags }) => (
+            <details
+              className="tag-family"
+              key={root.id}
+              open={groupOpen(root, tags)}
+            >
+              <summary
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (root.required) return;
+                  setOpenGroups((prev) => ({
+                    ...prev,
+                    [root.id]: !groupOpen(root, tags),
+                  }));
+                }}
+              >
+                <span>{root.name}</span>
+                {root.required ? <small className="req-mark">必填</small> : null}
+                {root.required && !tags.length ? (
+                  <small className="miss-mark">待补充</small>
+                ) : null}
+                {tags.length ? (
+                  <small className="cnt-mark">{tags.length}</small>
+                ) : null}
+              </summary>
               <div>
                 {tags.map((b) => {
                   const tag = state.tags.find((t) => t.id === b.tagId);
@@ -1221,7 +1266,7 @@ function ReviewTags({
                   );
                 })}
               </div>
-            </section>
+            </details>
           ))}
           {tagsOnly &&
           removedTags.filter((b) =>
@@ -1417,7 +1462,7 @@ function ReviewTags({
           />
           {fieldCandidates.length ? (
             <>
-              <h4 className="picker-section">内容属性</h4>
+              <h4 className="picker-section">字典</h4>
               <div className="confirmation-tag-picker">
                 {fieldCandidates.map(({ field, value }) => (
                   <button
@@ -1500,7 +1545,7 @@ function ReviewTags({
               }
             />
           </Field>
-          <Field label="标签分类" required>
+          <Field label="标签组" required>
             <select
               value={creation.parentId}
               disabled={!!creation.recommendationId}
@@ -1508,7 +1553,7 @@ function ReviewTags({
                 setCreation({ ...creation, parentId: e.target.value })
               }
             >
-              <option value="">请选择分类</option>
+              <option value="">请选择标签组</option>
               {state.tags
                 .filter(
                   (t) =>

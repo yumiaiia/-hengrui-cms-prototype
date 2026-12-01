@@ -48,7 +48,8 @@ export function Badge({
       ? "red"
       : /未匹配|待|即将|部分|更新/.test(text)
         ? "amber"
-        : /完成|一致|生效|成功|登记|已发布/.test(text) && !/免登记/.test(text)
+        : /完成|一致|生效|成功|登记|已发布|已确认|已归档/.test(text) &&
+            !/免登记/.test(text)
           ? "green"
           : /处理中|打标中/.test(text)
             ? "blue"

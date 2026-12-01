@@ -70,6 +70,14 @@ export default function PendingUploads() {
                 const confirmed = b.items.filter(
                   (i) => activeItem(i) && i.confirmedRevision === i.revision,
                 ).length;
+                const failed = b.items.filter(
+                  (i) =>
+                    activeItem(i) &&
+                    (i.v.process === "失败" ||
+                      i.v.process === "部分失败" ||
+                      i.v.tagStatus === "失败" ||
+                      !!i.archiveError),
+                ).length;
                 return (
                   <tr key={b.id}>
                     <td>
@@ -89,17 +97,12 @@ export default function PendingUploads() {
                     <td>{dateLabel(b.createdAt)}</td>
                     <td>
                       <Badge>
-                        {ended
-                          ? "已结束"
-                          : working
-                            ? tags
-                              ? "匹配中"
-                              : "解析打标中"
-                            : "待确认结果"}
+                        {ended ? "已结束" : working ? "处理中" : "待确认"}
                       </Badge>
                       <small className="row-secondary">
-                        {done} / {b.items.length} 份已{tags ? "更新" : "归档"}
+                        {done} / {b.items.length} 份已归档
                         {confirmed ? ` · 已确认 ${confirmed} 份` : ""}
+                        {failed ? ` · ${failed} 份需处理` : ""}
                         {cancelled ? ` · 已取消 ${cancelled} 份` : ""}
                       </small>
                     </td>

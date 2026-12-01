@@ -12,7 +12,6 @@ import {
   Download,
   Upload,
   History,
-  RotateCw,
 } from "lucide-react";
 import { useCMS } from "../store";
 import {
@@ -37,7 +36,6 @@ import {
   Dialog,
   Empty,
   Field,
-  Note,
   PageHeader,
 } from "../components/ui";
 import { TagPanel } from "../components/TagPanel";
@@ -45,7 +43,6 @@ import { ApprovalEditor } from "../components/ApprovalEditor";
 import { ExportDialog } from "../export";
 import { DocumentReader, PageCanvas } from "../components/DocumentReader";
 import { paginated } from "../workflow";
-import { fileParsingFailed, reparseFile } from "../fileProcessing";
 export default function ContentDetail({ id }: { id: string }) {
   const { state, assets, can, update, toast } = useCMS();
   const asset = assets.find((a) => a.id === id);
@@ -95,20 +92,6 @@ export default function ContentDetail({ id }: { id: string }) {
   const historical = v.number !== asset.current;
   const editable = can("edit") && !historical && asset.lifecycle === "正常";
   const shot = v.approval.snapshot?.evidence[0];
-  function reparse() {
-    try {
-      if (
-        update(
-          (draft) => reparseFile(draft, id, number),
-          { action: "重试文件解析", object: asset!.code, module: "内容库" },
-          "edit",
-        )
-      )
-        toast("正在重新解析整份文件。");
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "重新解析失败");
-    }
-  }
   async function original() {
     if (!can("export")) return toast("没有下载权限");
     try {
@@ -260,7 +243,6 @@ export default function ContentDetail({ id }: { id: string }) {
             ))}
           </select>
           <Badge>{expiryStatus(v)}</Badge>
-          <Badge>{fileParsingFailed(v) ? "解析失败" : v.process}</Badge>
           {historical ? <span className="muted">历史版本只读</span> : null}
           {asset.lifecycle === "已作废" ? (
             <Badge tone="red">已作废</Badge>
@@ -300,24 +282,6 @@ export default function ContentDetail({ id }: { id: string }) {
           </Button>
         </div>
       </div>
-      {fileParsingFailed(v) ? (
-        <Note tone="amber">
-          <Button
-            variant="ghost"
-            icon={<RotateCw size={15} />}
-            disabled={!editable}
-            onClick={reparse}
-          >
-            重新解析
-          </Button>
-        </Note>
-      ) : null}
-      {["排队中", "处理中"].includes(v.process) ||
-      ["待打标", "打标中"].includes(v.tagStatus) ? (
-        <div className="note" role="status">
-          文件解析：{v.process} · 标签识别：{v.tagStatus}
-        </div>
-      ) : null}
       <div className="detail-material-tags panel">
         <div>
           <Tags size={17} />

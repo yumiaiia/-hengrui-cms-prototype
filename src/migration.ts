@@ -1,4 +1,5 @@
 import { primaryTagId, type State, type Tag } from "./model";
+import { referenceTags } from "./referenceTags";
 interface LegacyTag {
   id: string;
   name: string;
@@ -100,4 +101,21 @@ export function migrateState(input: unknown): State {  if (!input || typeof inpu
     } else if (n.route.startsWith("tags?tab=suggestions")) n.route = "library";
   });
   return result;
+}
+
+/** 一次性补齐层级：只填空，不覆盖业务手工调整过的父子关系。 */
+export function prepareHierarchy(input: State): State {
+  if (input.hierarchyRevision === 1) return input;
+  const s = structuredClone(input);
+  for (const ref of referenceTags) {
+    const existing = s.tags.find((t) => t.id === ref.id);
+    if (!existing) {
+      s.tags.push(structuredClone(ref));
+      continue;
+    }
+    if (ref.parentValueId && !existing.parentValueId)
+      existing.parentValueId = ref.parentValueId;
+  }
+  s.hierarchyRevision = 1;
+  return s;
 }

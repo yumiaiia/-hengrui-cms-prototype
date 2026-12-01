@@ -32,7 +32,7 @@ export function validateRuleDraft(
   rules: Rule[],
   draft: Rule,
 ): string {
-  if (!draft.name.trim()) return "请输入规则名称";
+  // 名称由句式自动生成，不参与校验。
   const triggerDim = tags.find(
     (t) => t.id === draft.trigger.dimensionId && t.parentId === null,
   );
@@ -42,6 +42,8 @@ export function validateRuleDraft(
   if (!triggerDim) return "请选择触发维度";
   if (!actionDim) return "请选择目标维度";
   if (triggerDim.id === actionDim.id) return "触发维度与目标维度不能相同";
+  if (actionDim.kind !== "enum" && actionDim.scope === "page")
+    return "作用域为“页级”的维度不能作为规则结果（规则结果只落材料级）";
   if (!draft.trigger.valueIds.length) return "请至少选择一个触发取值";
   if (!draft.action.valueIds.length) return "请至少选择一个结果取值";
   if (

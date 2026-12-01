@@ -49,9 +49,9 @@ export default function Workbench() {
       tone: "blue",
     },
     {
-      id: "processing" as const,
-      name: "解析与标签异常",
-      caption: "文件解析失败及推荐标签待处理",
+      id: "recommendation" as const,
+      name: "推荐标签待处理",
+      caption: "已有内容中发现的新标签，核对后采纳或忽略",
       icon: FileWarning,
       tone: "rose",
     },
@@ -92,12 +92,17 @@ export default function Workbench() {
             </strong>
             <p>
               另有{" "}
-              {pendingUploads.filter((i) => i.v.process === "处理中").length}{" "}
-              份解析中 ·{" "}
+              {
+                pendingUploads.filter((i) =>
+                  ["排队中", "处理中"].includes(i.v.process),
+                ).length
+              }{" "}
+              份处理中 ·{" "}
               {
                 pendingUploads.filter(
                   (i) =>
                     i.v.process === "失败" ||
+                    i.v.process === "部分失败" ||
                     i.v.tagStatus === "失败" ||
                     i.archiveError,
                 ).length

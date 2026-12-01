@@ -252,7 +252,8 @@ export function applyRules(version: Version, tags: Tag[], rules: Rule[]) {
         next[dimension.id] = [dimension.fallbackId];
       continue;
     }
-    if (humanValue && dimension.humanEditable) continue;
+    // 人工值默认优先于规则；只有显式标了「不允许人工修改」的维度才被规则覆盖。
+    if (humanValue && dimension.humanEditable !== false) continue;
     if (dimension.kind === "enum") {
       const values = result.valueIds
         .map((id) => tags.find((t) => t.id === id && t.enabled))

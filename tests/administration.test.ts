@@ -150,30 +150,28 @@ describe("账号与角色管理", () => {
   });
 });
 describe("工作台待办", () => {
-  it("同一份内容合并多个问题，覆盖解析失败、过期和审批待补充", () => {
+  it("同一份内容合并多个问题，覆盖推荐标签、过期和审批待补充", () => {
     const s = setup(),
       a = s.assets.find((a) => a.id === "a1")!;
     const v = current(a);
     v.process = "完成";
-    v.tagStatus = "失败";
+    v.tagStatus = "未匹配";
     v.approval = { mode: "pending" };
     v.expiry = "2000-01-01";
     const list = contentAttention([a]);
     expect(list).toHaveLength(1);
     expect(list[0].issues.map((i) => i.category)).toEqual(
-      expect.arrayContaining(["approval", "processing", "expiry"]),
+      expect.arrayContaining(["approval", "recommendation", "expiry"]),
     );
   });
-  it("作废内容不进入待办，旧页级失败定位到整份文件", () => {
+  it("已归档内容不产生解析待办，作废内容不进入待办", () => {
     const s = setup(),
       a = s.assets.find((a) => a.id === "a1")!;
     const v = current(a);
     v.process = "完成";
+    v.tagStatus = "已完成";
     v.pageStates = { 2: { status: "失败" } };
-    expect(contentAttention([a])[0].issues[0]).toMatchObject({
-      route: `content/${a.id}`,
-      label: "文件解析失败",
-    });
+    expect(contentAttention([a])).toEqual([]);
     a.lifecycle = "已作废";
     expect(contentAttention([a])).toEqual([]);
   });

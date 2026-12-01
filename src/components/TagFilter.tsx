@@ -82,27 +82,44 @@ export function TagFilter({
           ))}
         </div>
         <div className="filter-tag-options">
-          {tags.map((t) => (
-            <label key={t.id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(t.id)}
-                onChange={() =>
-                  onChange(
-                    selected.includes(t.id)
-                      ? selected.filter((id) => id !== t.id)
-                      : [...selected, t.id],
-                  )
-                }
-              />
-              <span>
-                {t.name}
-                <small>
-                  {state.tags.find((r) => r.id === t.parentId)?.name}
-                </small>
-              </span>
-            </label>
-          ))}
+          {(() => {
+            const rowsFor = (list: typeof tags) =>
+              list.map((t) => {
+                const on = selected.includes(t.id);
+                const child = !!t.parentValueId;
+                return (
+                  <label key={t.id} className={child ? "child" : ""}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() =>
+                        onChange(
+                          on
+                            ? selected.filter((id) => id !== t.id)
+                            : [...selected, t.id],
+                        )
+                      }
+                    />
+                    <span>
+                      {t.name}
+                      <small>
+                        {state.tags.find((r) => r.id === t.parentId)?.name}
+                      </small>
+                    </span>
+                  </label>
+                );
+              });
+            // 有层级时按上级分组：勾父级等于勾它下面全部子类。
+            const tops = tags.filter((t) => !t.parentValueId);
+            const nested = tags.some((t) => t.parentValueId);
+            if (!nested) return rowsFor(tags);
+            return tops.map((top) => (
+              <div className="filter-tag-node" key={top.id}>
+                {rowsFor([top])}
+                {rowsFor(tags.filter((t) => t.parentValueId === top.id))}
+              </div>
+            ));
+          })()}
         </div>
         {!tags.length ? <p className="muted">没有匹配标签。</p> : null}
 

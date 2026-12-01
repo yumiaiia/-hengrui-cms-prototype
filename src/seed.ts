@@ -9,6 +9,8 @@ import {
   type Version,
   type CredentialRevision,
   type Kind,
+  type StagedUploadItem,
+  type UploadBatch,
 } from "./model";
 const stamp = now();
 const day = (offset: number) =>
@@ -128,9 +130,10 @@ export function makeDemoVersion(i: number): Version {
     content: [...text],
     pages: 3,
     createdAt: stamp,
-    process: i === 2 ? "失败" : i === 3 ? "处理中" : i === 4 ? "失败" : "完成",
-    tagStatus:
-      i === 2 ? "失败" : i === 1 ? "未匹配" : i === 3 ? "待打标" : "已完成",
+    // 正式内容库里只有已归档版本，解析与打标必然已经结束。
+    // 解析中/解析失败只属于待归档批次，由 seed 的演示批次承载。
+    process: "完成",
+    tagStatus: [0, 1, 2, 6].includes(i) ? "未匹配" : "已完成",
     tags: [
       { tagId: "t1", origin: "AI" },
       { tagId: i >= 8 ? "t4" : "t3", origin: "AI" },
@@ -152,7 +155,70 @@ export function makeDemoVersion(i: number): Version {
       i === 1 ? "指南更新 · 第 2 页：标准标签池暂无完全匹配项" : undefined,
   };
 }
-export function seedState(): State {
+/** 演示用待归档批次：解析中 / 解析失败 / 待确认 三种明细各一份。
+ *  这些状态只属于待归档，绝不能出现在已归档的正式内容里。 */
+function demoBatch(ownerId: string): UploadBatch {
+  const at = now();
+  const item = (
+    id: string,
+    index: number,
+    patch: Partial<Version>,
+    extra: Partial<StagedUploadItem> = {},
+  ): StagedUploadItem => ({
+    id,
+    revision: 1,
+    v: {
+      ...makeDemoVersion(index),
+      number: 0,
+      uploadedAt: at,
+      ...patch,
+    },
+    recommendations: [],
+    ...extra,
+  });
+  return {
+    id: "batch-9f3a1c7e",
+    ownerId,
+    createdAt: at,
+    items: [
+      item(
+        "batch-demo-item-processing",
+        2,
+        {
+          title: titles[2] + " · 待归档",
+          process: "处理中",
+          tagStatus: "打标中",
+          pageStates: { 1: { status: "待打标" }, 2: { status: "待打标" } },
+        },
+        { finishAt: Date.now() + 5 * 60 * 1000 },
+      ),
+      item(
+        "batch-demo-item-failed",
+        3,
+        {
+          title: titles[3] + " · 待归档",
+          process: "失败",
+          tagStatus: "失败",
+          pageStates: {},
+        },
+        { error: "公开链接无法访问或未能提取有效正文，可重试或取消本文件。" },
+      ),
+      item("batch-demo-item-ready", 4, {
+        title: titles[4] + " · 待归档",
+        process: "完成",
+        tagStatus: "已完成",
+        pageStates: {
+          1: { status: "完成" },
+          2: { status: "完成" },
+          3: { status: "完成" },
+        },
+      }),
+    ],
+  };
+}
+export function seedState(
+  options: { demoBatches?: boolean } = {},
+): State {
   const assets = titles.map((_, i) => ({
     id: `a${i + 1}`,
     code: `CMS-${String(i + 1).padStart(5, "0")}`,
@@ -174,6 +240,7 @@ export function seedState(): State {
     schema: 2,
     userId: "u1",
     assets,
+    ...(options.demoBatches ? { uploadBatches: [demoBatch("u1")] } : {}),
     rules: [],
     credentials: [
       {
@@ -318,54 +385,7 @@ export function seedState(): State {
         status: "待处理",
       },
     ],
-    tasks: [
-      {
-        id: "task1",
-        name: "研究摘要 · 自动打标",
-        type: "解析与打标",
-        status: "失败",
-        items: [
-          {
-            assetId: "a3",
-            version: 1,
-            label: titles[2],
-            status: "失败",
-            error: "文件解析未完成，请重新解析整份文件。",
-          },
-        ],
-        createdAt: stamp,
-        attempts: 1,
-      },
-      {
-        id: "task2",
-        name: "学术网页 · 图片转存",
-        type: "解析与打标",
-        status: "部分失败",
-        items: [
-          {
-            assetId: "a5",
-            version: 1,
-            label: titles[4],
-            status: "失败",
-            error: "示例文章中 1 张图片获取失败，可重新解析。",
-          },
-        ],
-        createdAt: stamp,
-        attempts: 1,
-      },
-      {
-        id: "task3",
-        name: "学术交流培训视频 · 转码",
-        type: "解析与打标",
-        status: "处理中",
-        items: [
-          { assetId: "a4", version: 1, label: titles[3], status: "处理中" },
-        ],
-        createdAt: stamp,
-        attempts: 1,
-        finishAt: Date.now() + 30000,
-      },
-    ],
+    tasks: [],
     articles: [
       {
         id: "article1",

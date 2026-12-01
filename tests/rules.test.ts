@@ -2,8 +2,13 @@ import { describe, it, expect } from "vitest";
 import { seedState } from "../src/seed";
 import { prepareWorkspace } from "../src/workflow";
 import { refValueId } from "../src/referenceTags";
-import { VISIBILITY_FIELD } from "../src/model";
-import { priorityConflict, recalcRules, ruleImpact } from "../src/ruleImpact";
+import { type Rule, VISIBILITY_FIELD, type Tag } from "../src/model";
+import {
+  priorityConflict,
+  recalcRules,
+  ruleImpact,
+  validateRuleDraft,
+} from "../src/ruleImpact";
 import { prepareAdministration } from "../src/administration";
 import { advanceTagMatching, startTagMatching } from "../src/tagMatching";
 import {
@@ -94,6 +99,48 @@ describe("批次规则快照", () => {
     // 规则已全部停用；仍能产出结果，说明批次用的是启动时的规则快照。
     const fields = item.v.fields?.[VISIBILITY_FIELD] || [];
     expect(fields.length).toBeGreaterThan(0);
+  });
+});
+
+describe("规则约束", () => {
+  it("作用域为页级的分类维度不能作为规则结果", () => {
+    const dim: Tag = {
+      id: "page-only",
+      name: "页面主题",
+      parentId: null,
+      enabled: true,
+      external: false,
+      kind: "taxonomy",
+      scope: "page",
+      cardinality: "multi",
+    };
+    const trigger: Tag = {
+      id: "t-dim",
+      name: "内容类型",
+      parentId: null,
+      enabled: true,
+      external: false,
+      kind: "taxonomy",
+      scope: "material",
+      cardinality: "multi",
+    };
+    const value: Tag = {
+      id: "v",
+      name: "病例分享",
+      parentId: "t-dim",
+      enabled: true,
+      external: false,
+    };
+    const tags: Tag[] = [dim, trigger, value];
+    const rule: Rule = {
+      id: "r",
+      name: "非法规则",
+      enabled: true,
+      priority: 50,
+      trigger: { dimensionId: "t-dim", valueIds: ["v"], match: "any" },
+      action: { dimensionId: "page-only", valueIds: [] },
+    };
+    expect(validateRuleDraft(tags, [], rule)).toContain("页级");
   });
 });
 

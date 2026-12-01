@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Sparkles } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useCMS } from "../store";
 import { recommendationSources, primaryTags } from "../taxonomy";
 import { Badge, Button, Dialog, Empty, Pagination, SearchBox } from "./ui";
@@ -68,24 +68,19 @@ export function RecommendedTags() {
   }
   return (
     <section className="panel recommended-tags-panel">
-      <div className="recommendation-heading">
-        <Sparkles size={20} />
-        <div>
-          <h2>全部推荐标签</h2>
-          <p>按推荐标签汇总来源，核对文件、版本与页码后再采纳。</p>
-        </div>
-      </div>
-      <div className="recommendation-toolbar">
+      <div className="list-toolbar">
+        <h2>推荐标签</h2>
+        <div className="toolbar-filters">
         <SearchBox
           value={search}
           onChange={(v) => {
             setSearch(v);
             setPage(1);
           }}
-          placeholder="搜索推荐标签、来源标题或内容编号"
+          placeholder="搜索建议的词、来源标题或内容编号"
         />
         <select
-          aria-label="推荐标签分类"
+          aria-label="建议所属分类"
           value={category}
           onChange={(e) => {
             setCategory(e.target.value);
@@ -112,12 +107,13 @@ export function RecommendedTags() {
             <option key={s}>{s}</option>
           ))}
         </select>
+        </div>
       </div>
       <div className="table-wrap">
-        <table className="data-table recommendation-table">
+        <table className="data-table dense recommendation-table">
           <thead>
             <tr>
-              <th>推荐标签</th>
+              <th>建议的值</th>
               <th>建议分类</th>
               <th>来源内容</th>
               <th>处理状态</th>
@@ -173,7 +169,7 @@ export function RecommendedTags() {
       </div>
       {!rows.length ? (
         <Empty
-          title="没有匹配的推荐标签"
+          title="没有匹配的建议"
           description="调整关键词或筛选条件，识别到的新标签将在这里汇总。"
         />
       ) : null}
@@ -181,7 +177,7 @@ export function RecommendedTags() {
       {detail ? (
         <Dialog
           drawer
-          title="推荐标签详情"
+          title="建议详情"
           onClose={() => {
             setDetailId("");
             setIgnoring(false);

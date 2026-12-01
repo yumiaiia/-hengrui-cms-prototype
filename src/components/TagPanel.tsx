@@ -233,30 +233,49 @@ export function TagPanel({
           </div>
           {scopedRoots.map((root) => {
             const list = options.filter((t) => t.parentId === root.id);
-            return list.length ? (
+            if (!list.length) return null;
+            const chip = (t: (typeof list)[number]) => {
+              const on = bindings.some((b) => b.tagId === t.id);
+              return (
+                <button
+                  key={t.id}
+                  aria-pressed={on}
+                  className={on ? "selected" : ""}
+                  onClick={() => toggle(t.id)}
+                >
+                  {on ? <Check size={13} /> : <Plus size={13} />} {t.name}
+                </button>
+              );
+            };
+            // 有层级时父级单独一行、子类缩进一行；父级自己也能选。
+            const tops = list.filter((t) => !t.parentValueId);
+            const nested = list.some((t) => t.parentValueId);
+            return (
               <section className="tag-picker-group" key={root.id}>
                 <h4>{root.name}</h4>
-                <div className="tag-picker-options">
-                  {list.map((t) => (
-                    <button
-                      key={t.id}
-                      aria-pressed={bindings.some((b) => b.tagId === t.id)}
-                      className={
-                        bindings.some((b) => b.tagId === t.id) ? "selected" : ""
-                      }
-                      onClick={() => toggle(t.id)}
-                    >
-                      {bindings.some((b) => b.tagId === t.id) ? (
-                        <Check size={13} />
-                      ) : (
-                        <Plus size={13} />
-                      )}{" "}
-                      {t.name}
-                    </button>
-                  ))}
-                </div>
+                {nested ? (
+                  <div className="tag-picker-tree">
+                    {tops.map((top) => {
+                      const kids = list.filter(
+                        (t) => t.parentValueId === top.id,
+                      );
+                      return (
+                        <div className="tag-picker-node" key={top.id}>
+                          <div className="tag-picker-options">{chip(top)}</div>
+                          {kids.length ? (
+                            <div className="tag-picker-options child">
+                              {kids.map(chip)}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="tag-picker-options">{list.map(chip)}</div>
+                )}
               </section>
-            ) : null;
+            );
           })}
           {!options.length ? (
             <p className="muted">没有匹配的标签，换一个关键词试试。</p>

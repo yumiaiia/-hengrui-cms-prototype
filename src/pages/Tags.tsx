@@ -3,11 +3,14 @@ import { useTagCheck } from "../components/TagSimilarity";
 import { requireTagCheck } from "../tagSimilarity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Pencil,
   Plus,
   Power,
   PowerOff,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -31,13 +34,22 @@ import {
   go,
   current,
   VISIBILITY_FIELD,
-  audienceLabel,
   type Rule,
   type Tag,
 } from "../model";
-import { applyRules, audiencesOf } from "../tagResults";
-import { availableTag, validateTag } from "../taxonomy";
-import { referenceDimensionOrder } from "../referenceTags";
+import { applyRules, dimensionOf } from "../tagResults";
+import { validateTag } from "../taxonomy";
+import {
+  referenceDimensionHints,
+  referenceDimensionOrder,
+} from "../referenceTags";
+import {
+  childrenOf,
+  descendantIds,
+  hasHierarchy,
+  parentValueError,
+  topValuesOf,
+} from "../hierarchy";
 import {
   Badge,
   Button,
@@ -97,159 +109,274 @@ function Segmented<T extends string>({
   );
 }
 
-function DimensionChips({
-  dimensions,
-  value,
-  onChange,
-}: {
-  dimensions: Tag[];
-  value: string;
-  onChange: (id: string) => void;
-}) {
-  return (
-    <div className="dim-chips">
-      {dimensions.map((dimension) => (
-        <button
-          type="button"
-          key={dimension.id}
-          className={dimension.id === value ? "on" : ""}
-          aria-pressed={dimension.id === value}
-          onClick={() => onChange(dimension.id)}
-        >
-          {dimension.name}
-          {dimension.kind === "enum" ? <i>字段</i> : null}
-        </button>
-      ))}
-    </div>
-  );
+/** 列表行的一句话说明：优先用字典里写好的业务描述，没有就按配置生成。 */
+function dimensionHint(dim: Tag) {
+  const known = referenceDimensionHints[dim.name];
+  if (known) return known;
+  const count = dim.cardinality === "single" ? "只能选 1 个" : "可以多选";
+  const scope =
+    dim.kind === "enum"
+      ? "一份文件一套"
+      : dim.scope === "page"
+        ? "标到具体页"
+        : dim.scope === "both"
+          ? "可标到任意页"
+          : "标在整份文件上";
+  return `${count}，${scope}`;
+}
+/** 详情页顶部的一行配置摘要：用分隔符代替一堆标签。 */
+function detailMeta(dim: Tag, tags: Tag[]) {
+  const count = dim.cardinality === "single" ? "单选" : "多选";
+  if (dim.kind === "enum") return `${count} · 一份内容一套`;
+  const scope =
+    dim.scope === "page"
+      ? "按页标注"
+      : dim.scope === "both"
+        ? "整份内容或按页"
+        : "整份内容";
+  const depth = hasHierarchy(tags, dim.id) ? " · 2 层" : "";
+  return `${count} · ${scope}${depth} · ${aiText(dim)}`;
+}
+/** 这一组标签怎么用 AI：仅匹配已有 / 可发现新词 / 不参与。 */
+function aiText(dim: Tag) {
+  if (dim.kind === "enum" || dim.ai === "none") return "AI 不参与";
+  if (dim.ai === "open") return "AI 可发现新词";
+  return "AI 仅匹配已有";
 }
 
-function ValuePicker({
-  values,
-  selected,
-  onChange,
-  single = false,
+/** 维度选择器：标签组与字典分开列，选之前就知道自己在哪一类里挑。 */
+/** 维度选择器：搜索优先、常用置顶、标签组与字典分组，每项标出取值数量。 */
+function DimensionPicker({
+  title,
+  dimensions,
+  currentId,
+  countOf,
+  usage,
+  blocked,
+  onPick,
+  onClose,
 }: {
-  values: Tag[];
-  selected: string[];
-  onChange: (ids: string[]) => void;
-  single?: boolean;
+  title: string;
+  dimensions: Tag[];
+  currentId: string;
+  countOf: (id: string) => number;
+  usage: Record<string, number>;
+  blocked?: (dimension: Tag) => string | undefined;
+  onPick: (id: string) => void;
+  onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const enabled = values.filter((value) => value.enabled);
-  const chosen = selected
-    .map((id) => values.find((value) => value.id === id))
-    .filter((value): value is Tag => !!value);
   const keyword = query.trim().toLowerCase();
-  const rest = enabled.filter(
-    (value) =>
-      !selected.includes(value.id) &&
-      (!keyword || value.name.toLowerCase().includes(keyword)),
+  const matched = dimensions.filter(
+    (dim) => !keyword || dim.name.toLowerCase().includes(keyword),
   );
-  const toggle = (id: string) =>
-    onChange(
-      single
-        ? selected.includes(id)
-          ? []
-          : [id]
-        : selected.includes(id)
-          ? selected.filter((x) => x !== id)
-          : [...selected, id],
+  const favourites = [...dimensions]
+    .filter((dim) => usage[dim.id])
+    .sort((a, b) => usage[b.id] - usage[a.id])
+    .slice(0, 3);
+  const groups = [
+    { key: "tag", label: "标签组", list: matched.filter((d) => d.kind !== "enum") },
+    { key: "dict", label: "字典", list: matched.filter((d) => d.kind === "enum") },
+  ].filter((group) => group.list.length);
+  const row = (dim: Tag) => {
+    const reason = blocked?.(dim);
+    return (
+      <button
+        type="button"
+        key={dim.id}
+        className={`picker-item ${dim.id === currentId ? "on" : ""}`}
+        disabled={!!reason}
+        title={reason}
+        onClick={() => onPick(dim.id)}
+      >
+        <span className="picker-item-name">{dim.name}</span>
+        {reason ? <span className="picker-item-note">{reason}</span> : null}
+        <span className="picker-item-count">{countOf(dim.id)}</span>
+      </button>
     );
+  };
   return (
-    <div className="picker">
-      <div className="picker-chosen">
-        <span className="picker-label">已选</span>
-        {chosen.length ? (
-          chosen.map((value) => (
-            <button
-              type="button"
-              key={value.id}
-              className="chip on"
-              onClick={() => toggle(value.id)}
-              title="移除"
-            >
-              {value.name}
-              <X size={12} />
-            </button>
-          ))
-        ) : (
-          <span className="picker-empty">还没有选择</span>
-        )}
+    <section className="rule-picker" aria-label={title}>
+      <header className="rule-picker-head">
+        <strong>{title}</strong>
+        <button type="button" className="text-link" onClick={onClose}>
+          收起
+        </button>
+      </header>
+      <div className="rule-picker-search">
+        <SearchBox value={query} onChange={setQuery} placeholder="搜索标签组或字典" />
       </div>
-      <div className="picker-tools">
-        <SearchBox value={query} onChange={setQuery} placeholder="搜索并添加" />
-        <span className="picker-count">
-          {selected.length} / {enabled.length}
-        </span>
-      </div>
-      <div className="picker-grid">
-        {rest.map((value) => (
-          <button
-            type="button"
-            key={value.id}
-            className="chip"
-            onClick={() => toggle(value.id)}
-          >
-            <Plus size={12} />
-            {value.name}
-          </button>
+      <div className="rule-picker-list">
+        {!keyword && favourites.length ? (
+          <>
+            <p className="picker-group">常用</p>
+            {favourites.map(row)}
+          </>
+        ) : null}
+        {groups.map((group) => (
+          <div key={group.key}>
+            <p className="picker-group">
+              {group.label} · {group.list.length}
+            </p>
+            {group.list.map(row)}
+          </div>
         ))}
-        {!rest.length ? (
-          <span className="picker-empty">没有更多可选</span>
+        {!matched.length ? (
+          <p className="picker-empty">没有匹配的标签组或字典</p>
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }
 
-function AssetPicker({
-  assets,
+/** 取值选择器：树形展示层级，父级本身可选，可搜索名称与别名。 */
+function ValueTreePicker({
+  title,
+  dimension,
+  values,
   selected,
-  onPick,
+  single,
+  blocked,
+  onChange,
+  onClose,
 }: {
-  assets: ReturnType<typeof useCMS>["state"]["assets"];
-  selected: string;
-  onPick: (id: string) => void;
+  title: string;
+  dimension: Tag | undefined;
+  values: Tag[];
+  selected: string[];
+  single: boolean;
+  blocked?: (value: Tag) => string | undefined;
+  onChange: (ids: string[]) => void;
+  onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    ref.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-  const keyword = query.trim().toLowerCase();
-  const list = assets.filter((asset) => {
-    const version = current(asset);
-    return (
-      !keyword ||
-      version.title.toLowerCase().includes(keyword) ||
-      asset.code.toLowerCase().includes(keyword)
-    );
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    for (const value of values)
+      if (value.parentValueId && selected.includes(value.id))
+        init[value.parentValueId] = true;
+    return init;
   });
+  const keyword = query.trim().toLowerCase();
+  const enabled = values.filter((value) => value.enabled);
+  const matches = (value: Tag) =>
+    !keyword ||
+    value.name.toLowerCase().includes(keyword) ||
+    (value.aliases || []).some((alias) => alias.toLowerCase().includes(keyword));
+  const rows: { tag: Tag; depth: number }[] = [];
+  if (keyword) {
+    for (const value of enabled.filter(matches)) rows.push({ tag: value, depth: 0 });
+  } else {
+    for (const top of enabled.filter((v) => !v.parentValueId)) {
+      rows.push({ tag: top, depth: 0 });
+      const kids = enabled.filter((v) => v.parentValueId === top.id);
+      if (kids.length && expanded[top.id])
+        for (const kid of kids) rows.push({ tag: kid, depth: 1 });
+    }
+  }
+  const toggle = (tag: Tag) => {
+    if (selected.includes(tag.id))
+      onChange(selected.filter((id) => id !== tag.id));
+    else onChange(single ? [tag.id] : [...selected, tag.id]);
+  };
   return (
-    <div className="asset-picker" ref={ref}>
-      <SearchBox
-        value={query}
-        onChange={setQuery}
-        placeholder="搜索标题或内容编号"
-      />
-      <div className="asset-list">
-        {list.map((asset) => (
-          <button
-            type="button"
-            key={asset.id}
-            className={asset.id === selected ? "on" : ""}
-            onClick={() => onPick(asset.id)}
-          >
-            <strong>{current(asset).title}</strong>
-            <small>
-              {asset.code} · V{asset.current}.0
-            </small>
-          </button>
-        ))}
-        {!list.length ? <p className="muted">没有匹配的内容</p> : null}
+    <section className="rule-picker" aria-label={title}>
+      <header className="rule-picker-head">
+        <strong>
+          {title}
+          {dimension ? ` · ${dimension.name}` : ""}
+        </strong>
+        <span className="rule-picker-meta">已选 {selected.length}</span>
+        <button type="button" className="text-link" onClick={onClose}>
+          收起
+        </button>
+      </header>
+      <div className="rule-picker-search">
+        <SearchBox
+          value={query}
+          onChange={setQuery}
+          placeholder="搜索名称或别名"
+        />
       </div>
-    </div>
+      <div className="rule-picker-list">
+        {rows.map(({ tag, depth }) => {
+          const kids = enabled.filter((v) => v.parentValueId === tag.id);
+          const reason = blocked?.(tag);
+          const checked = selected.includes(tag.id);
+          return (
+            <div
+              key={tag.id}
+              className={`picker-row ${depth ? "child" : ""} ${checked ? "on" : ""}`}
+            >
+              {kids.length && !keyword ? (
+                <button
+                  type="button"
+                  className="value-fold"
+                  aria-expanded={!!expanded[tag.id]}
+                  aria-label={`${expanded[tag.id] ? "收起" : "展开"}${tag.name}的下级`}
+                  onClick={() =>
+                    setExpanded((prev) => ({
+                      ...prev,
+                      [tag.id]: !prev[tag.id],
+                    }))
+                  }
+                >
+                  <span className={`tri ${expanded[tag.id] ? "open" : ""}`} />
+                </button>
+              ) : (
+                <span className="value-gutter" aria-hidden="true" />
+              )}
+              <button
+                type="button"
+                role={single ? "radio" : "checkbox"}
+                aria-checked={checked}
+                className={`picker-check ${single ? "round" : ""} ${checked ? "on" : ""}`}
+                disabled={!!reason}
+                title={reason}
+                onClick={() => toggle(tag)}
+              >
+                {checked ? <span className="picker-check-mark" /> : null}
+              </button>
+              <button
+                type="button"
+                className="picker-row-main"
+                disabled={!!reason}
+                title={reason}
+                onClick={() => toggle(tag)}
+              >
+                <span className="picker-row-name">{tag.name}</span>
+                {tag.aliases?.length ? (
+                  <span className="picker-row-alias">
+                    别名：{tag.aliases.join("、")}
+                  </span>
+                ) : null}
+              </button>
+              {kids.length && !keyword ? (
+                <span className="picker-row-count">{kids.length}</span>
+              ) : null}
+            </div>
+          );
+        })}
+        {!rows.length ? (
+          <p className="picker-empty">
+            {values.length ? "没有匹配的取值" : "该维度下还没有取值"}
+          </p>
+        ) : null}
+      </div>
+      <footer className="rule-picker-foot">
+        <button
+          type="button"
+          className="text-link"
+          onClick={() => onChange([])}
+          disabled={!selected.length}
+        >
+          清空
+        </button>
+        <button type="button" className="text-link" onClick={onClose}>
+          完成
+        </button>
+      </footer>
+    </section>
   );
 }
 
@@ -261,66 +388,126 @@ function RuleTrial({
   state: ReturnType<typeof useCMS>["state"];
 }) {
   const [assetId, setAssetId] = useState("");
-  const [picking, setPicking] = useState(false);
-  const asset = state.assets.find((item) => item.id === assetId);
-  const total = state.tags.filter(
-    (tag) => tag.parentId === VISIBILITY_FIELD && tag.enabled,
-  ).length;
-  const result = useMemo(() => {
-    if (!asset) return undefined;
-    const probe = structuredClone(current(asset));
-    probe.tags = probe.tags.filter((binding) => binding.origin !== "规则");
-    applyRules(
-      probe,
-      state.tags,
-      [...state.rules.filter((item) => item.id !== rule.id), rule],
+  const target = state.tags.find((t) => t.id === rule.action.dimensionId);
+  const triggerName =
+    state.tags.find((t) => t.id === rule.trigger.dimensionId)?.name || "触发条件";
+  const valueName = (id: string) =>
+    state.tags.find((t) => t.id === id)?.name || id;
+  /** 这份内容当前已有的值（不含规则产物），用来判断触发是否成立。 */
+  const presentIds = (asset: (typeof state.assets)[number]) => {
+    const version = current(asset);
+    const ids = new Set(
+      version.tags.filter((b) => b.origin !== "规则").map((b) => b.tagId),
     );
-    return {
-      audiences: audiencesOf(probe, state.tags),
-      derived: probe.tags
-        .filter((binding) => binding.origin === "规则" && !binding.page)
-        .map((binding) => state.tags.find((t) => t.id === binding.tagId)?.name)
-        .filter(Boolean) as string[],
-    };
-  }, [asset, rule, state.rules, state.tags]);
+    for (const [dim, list] of Object.entries(version.fields || {}))
+      if ((version.fieldsManual || []).includes(dim))
+        for (const id of list) ids.add(id);
+    return ids;
+  };
+  /** 只保留会被命中的内容：试算的对象必须是能算出结果的。 */
+  const hits = state.assets
+    .map((asset) => {
+      const ids = presentIds(asset);
+      const hit = rule.trigger.valueIds.filter((id) => ids.has(id));
+      const matched =
+        rule.enabled &&
+        rule.trigger.valueIds.length > 0 &&
+        (rule.trigger.match === "all"
+          ? hit.length === rule.trigger.valueIds.length
+          : hit.length > 0);
+      return { asset, matched, hit };
+    })
+    .filter((row) => row.matched);
+  const picked = hits.find((row) => row.asset.id === assetId);
+  const result = (() => {
+    if (!picked || !target) return undefined;
+    const version = structuredClone(current(picked.asset));
+    version.tags = version.tags.filter((b) => b.origin !== "规则");
+    applyRules(version, state.tags, [
+      ...state.rules.filter((item) => item.id !== rule.id),
+      rule,
+    ]);
+    const values =
+      target.kind === "enum"
+        ? (version.fields?.[target.id] || []).map(valueName)
+        : version.tags
+            .filter(
+              (b) =>
+                b.origin === "规则" &&
+                !b.page &&
+                dimensionOf(b, state.tags) === target.id,
+            )
+            .map((b) => valueName(b.tagId));
+    /** 人工值优先于规则，出现了就说明这条规则写不进去。 */
+    const manual =
+      target.kind === "enum"
+        ? (version.fieldsManual || []).includes(target.id)
+        : version.tags.some(
+            (b) =>
+              b.origin === "人工" &&
+              !b.page &&
+              dimensionOf(b, state.tags) === target.id,
+          );
+    return { values, manual };
+  })();
+  if (!rule.trigger.valueIds.length)
+    return (
+      <section className="trial trial-blank">
+        <p>选择触发值后，这里会列出会被这条规则命中的内容</p>
+        <p className="trial-blank-sub">保存前可先确认命中范围是否符合预期</p>
+      </section>
+    );
   return (
     <section className="trial">
       <div className="trial-head">
         <strong>试算</strong>
-        <button
-          type="button"
-          className="trial-pick"
-          onClick={() => setPicking((value) => !value)}
-        >
-          {asset ? `${asset.code} · ${current(asset).title}` : "选择一份内容"}
-        </button>
-        {asset ? (
-          <button
-            type="button"
-            className="text-link"
-            onClick={() => setAssetId("")}
-          >
-            清除
-          </button>
-        ) : null}
+        <span className="trial-count">
+          {hits.length} 份内容命中该规则
+        </span>
       </div>
-      {picking ? (
-        <AssetPicker
-          assets={state.assets}
-          selected={assetId}
-          onPick={(id) => {
-            setAssetId(id);
-            setPicking(false);
-          }}
-        />
-      ) : result ? (
+      {picked && result ? (
         <div className="trial-result">
-          <span>可见范围</span>
-          <strong>{audienceLabel(result.audiences, total)}</strong>
-          <span>规则产物</span>
-          <strong>{result.derived.join("、") || "无"}</strong>
+          <div className="trial-line">
+            <span className="trial-label">触发</span>
+            <strong>{triggerName}</strong>
+            <span className="trial-values">
+              {picked.hit.map((id) => (
+                <i key={id}>{valueName(id)}</i>
+              ))}
+            </span>
+          </div>
+          <div className="trial-line">
+            <span className="trial-label">写入</span>
+            <strong>{target?.name}</strong>
+            <span className="trial-values">
+              {result.values.length ? (
+                result.values.map((name) => <i key={name}>{name}</i>)
+              ) : (
+                <em>无</em>
+              )}
+            </span>
+            {result.manual ? (
+              <span className="trial-warn">人工值优先，本规则未写入</span>
+            ) : null}
+          </div>
         </div>
       ) : null}
+      <div className={`trial-list ${hits.length ? "" : "empty"}`}>
+        {hits.map(({ asset }) => (
+          <button
+            key={asset.id}
+            type="button"
+            className={`trial-row ${asset.id === assetId ? "on" : ""}`}
+            onClick={() => setAssetId(asset.id)}
+          >
+            <span className="trial-code">{asset.code}</span>
+            <span className="trial-title">{current(asset).title}</span>
+          </button>
+        ))}
+        {!hits.length ? (
+          <p className="trial-empty">暂无内容命中该规则</p>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -336,33 +523,74 @@ function RuleEditor({
 }) {
   const { state } = useCMS();
   const [draft, setDraft] = useState<Rule>(rule);
+  /** 同一时间只展开一个选择面板：维度或取值。 */
+  const [slot, setSlot] = useState<
+    "triggerDim" | "triggerValues" | "actionDim" | "actionValues"
+  >();
   const dimensions = state.tags.filter((tag) => !tag.parentId && tag.enabled);
+  const usage: Record<string, number> = {};
+  for (const item of state.rules)
+    for (const id of [item.trigger.dimensionId, item.action.dimensionId])
+      if (id) usage[id] = (usage[id] || 0) + 1;
   const valuesOf = (id: string) => state.tags.filter((tag) => tag.parentId === id);
-  const triggerValues = valuesOf(draft.trigger.dimensionId).filter(
-    (t) => !t.derivedOnly,
-  );
+  const triggerValues = valuesOf(draft.trigger.dimensionId);
   const actionDim = dimensions.find((t) => t.id === draft.action.dimensionId);
+  const triggerDim = dimensions.find(
+    (t) => t.id === draft.trigger.dimensionId,
+  );
+  /** 触发维度是否也被别的规则当作结果写：是则说明这条规则只在人工确认后才生效。 */
+  const writtenByRule = state.rules.some(
+    (item) =>
+      item.id !== draft.id &&
+      item.enabled &&
+      item.action.dimensionId === draft.trigger.dimensionId,
+  );
+  // 规则结果只落材料级：页级分类维度不能作为结果维度（字段恒为材料级）。
+  const actionDimensions = dimensions.filter(
+    (dim) => dim.kind === "enum" || dim.scope !== "page",
+  );
   const actionValues = valuesOf(draft.action.dimensionId);
-  const sameDimension =
-    draft.trigger.dimensionId === draft.action.dimensionId;
-  const priorityClash = priorityConflict(state.rules, draft);
   const ruleError = validateRuleDraft(state.tags, state.rules, draft);
   const invalid = !!ruleError;
+  const label = (id: string) =>
+    !id ? "" : state.tags.find((t) => t.id === id)?.name || "已删除";
+  const names = (ids: string[]) =>
+    ids.map((id) => label(id)).filter(Boolean).join("、");
+  /** 规则不再由人起名：名称就是这条规则的句式摘要，供审计与追溯使用。 */
+  const sentence = () =>
+    `${label(draft.trigger.dimensionId)} =（${names(draft.trigger.valueIds)}）→ ${label(draft.action.dimensionId)} =（${names(draft.action.valueIds)}）`;
   const submit = () => {
-    if (!invalid) onSave({ ...draft, name: draft.name.trim() });
+    if (!invalid) onSave({ ...draft, name: sentence() });
   };
+  /** 保存按钮的禁用原因：按未完成的步骤表述，与校验文案保持同一套术语。 */
+  const saveHint = !draft.trigger.dimensionId
+    ? "请选择触发维度"
+    : !draft.trigger.valueIds.length
+      ? "请至少选择 1 个触发值"
+      : !draft.action.dimensionId
+        ? "请选择结果维度"
+        : !draft.action.valueIds.length
+          ? "请至少选择 1 个结果值"
+          : ruleError;
+  const valueCount = (id: string) =>
+    state.tags.filter((tag) => tag.parentId === id).length;
   return (
     <Dialog
       wide
       className="rule-dialog"
-      title={state.rules.some((item) => item.id === rule.id) ? "编辑规则" : "新建规则"}
+      title={
+        state.rules.some((item) => item.id === rule.id) ? "编辑规则" : "新建规则"
+      }
       onClose={onClose}
       footer={
         <>
+          {saveHint ? <span className="rule-save-hint">{saveHint}</span> : null}
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={invalid} onClick={submit}>
-            保存规则
-          </Button>
+          <span className="save-wrap" title={invalid ? saveHint : undefined}>
+            <Button variant="primary" disabled={invalid} onClick={submit}>
+              保存规则
+            </Button>
+          </span>
         </>
       }
     >
@@ -373,119 +601,276 @@ function RuleEditor({
           submit();
         }}
       >
-        <div className="rule-meta-row">
-          <input
-            className="input rule-name"
-            autoFocus
-            value={draft.name}
-            placeholder="规则名称，如：指南类内容对全量开放"
-            aria-label="规则名称"
-            onChange={(event) =>
-              setDraft({ ...draft, name: event.target.value })
-            }
-          />
-          <label className="rule-priority-field">
-            <span>优先级</span>
-            <input
-              className="input"
-              type="number"
-              value={draft.priority}
-              aria-label="优先级"
-              onChange={(event) =>
-                setDraft({ ...draft, priority: Number(event.target.value) })
-              }
-            />
-          </label>
-        </div>
-        {sameDimension ? (
-          <p className="error-text">触发维度和结果维度不能相同。</p>
-        ) : priorityClash ? (
-          <p className="error-text">
-            该维度已有优先级 {draft.priority}（{priorityClash.name}），请换一个。
-          </p>
-        ) : ruleError &&
-          (draft.action.valueIds.length > 1 ||
-            draft.trigger.valueIds.some(
-              (id) => state.tags.find((t) => t.id === id)?.derivedOnly,
-            ) ||
-            !Number.isInteger(draft.priority)) ? (
-          <p className="error-text">{ruleError}</p>
-        ) : null}
-        <div className="rule-builder">
-          <section className="rule-panel">
-            <header>
-              <strong>触发条件</strong>
-              <Segmented
-                value={draft.trigger.match}
-                options={[
-                  { value: "any", label: "任一" },
-                  { value: "all", label: "全部" },
-                ]}
-                onChange={(match) =>
+        <div className="rule-editor">
+          <div className="rule-main">
+            <div className="rule-formula">
+              <div className="sentence-row">
+                <span className="sentence-word">当</span>
+                <button
+                  type="button"
+                  className={`sentence-pick ${draft.trigger.dimensionId ? "" : "empty"}`}
+                  aria-expanded={slot === "triggerDim"}
+                  onClick={() =>
+                    setSlot(slot === "triggerDim" ? undefined : "triggerDim")
+                  }
+                >
+                  {triggerDim?.name || "选择标签组或字典"}
+                  <span className="sentence-caret">▾</span>
+                </button>
+                <Segmented
+                  value={draft.trigger.match}
+                  options={[
+                    { value: "any", label: "任一" },
+                    { value: "all", label: "全部" },
+                  ]}
+                  onChange={(match) =>
+                    setDraft({ ...draft, trigger: { ...draft.trigger, match } })
+                  }
+                />
+                <span className="sentence-word">是</span>
+                {draft.trigger.valueIds.length ? (
+                  <span className="sentence-values">
+                    {draft.trigger.valueIds.slice(0, 3).map((id) => (
+                      <button
+                        type="button"
+                        key={id}
+                        className="sentence-value"
+                        title="移除"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            trigger: {
+                              ...draft.trigger,
+                              valueIds: draft.trigger.valueIds.filter(
+                                (item) => item !== id,
+                              ),
+                            },
+                          })
+                        }
+                      >
+                        {label(id)}
+                        <X size={11} />
+                      </button>
+                    ))}
+                    {draft.trigger.valueIds.length > 3 ? (
+                      <span className="sentence-more">
+                        +{draft.trigger.valueIds.length - 3}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : (
+                  <span className="sentence-empty">未选择</span>
+                )}
+                <button
+                  type="button"
+                  className="sentence-add"
+                  disabled={!draft.trigger.dimensionId}
+                  onClick={() => setSlot("triggerValues")}
+                >
+                  {draft.trigger.valueIds.length ? "改选" : "选择值"}
+                </button>
+              </div>
+
+              <div className="sentence-row">
+                <span className="sentence-word">则</span>
+                <button
+                  type="button"
+                  className={`sentence-pick ${draft.action.dimensionId ? "" : "empty"}`}
+                  aria-expanded={slot === "actionDim"}
+                  onClick={() =>
+                    setSlot(slot === "actionDim" ? undefined : "actionDim")
+                  }
+                >
+                  {actionDim?.name || "选择标签组或字典"}
+                  <span className="sentence-caret">▾</span>
+                </button>
+                <span className="sentence-word">设为</span>
+                {draft.action.valueIds.length ? (
+                  <span className="sentence-values">
+                    {draft.action.valueIds.slice(0, 3).map((id) => (
+                      <button
+                        type="button"
+                        key={id}
+                        className="sentence-value"
+                        title="移除"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            action: {
+                              ...draft.action,
+                              valueIds: draft.action.valueIds.filter(
+                                (item) => item !== id,
+                              ),
+                            },
+                          })
+                        }
+                      >
+                        {label(id)}
+                        <X size={11} />
+                      </button>
+                    ))}
+                    {draft.action.valueIds.length > 3 ? (
+                      <span className="sentence-more">
+                        +{draft.action.valueIds.length - 3}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : (
+                  <span className="sentence-empty">未选择</span>
+                )}
+                <button
+                  type="button"
+                  className="sentence-add"
+                  disabled={!draft.action.dimensionId}
+                  onClick={() => setSlot("actionValues")}
+                >
+                  {draft.action.valueIds.length ? "改选" : "选择值"}
+                </button>
+                <span className="sentence-badges">
+                  <i>材料级</i>
+                  {actionDim?.cardinality === "single" ? <i>单选</i> : null}
+                </span>
+              </div>
+            </div>
+
+            {writtenByRule ? (
+              <p className="rule-note">
+                <strong>规则不级联</strong>
+                「{label(draft.trigger.dimensionId)}
+                」同时是其他规则的结果维度：
+                {triggerDim?.kind === "enum"
+                  ? "其他规则派生的值不触发本规则，人工填写的值可正常触发，未填写时的默认值不触发。"
+                  : "其他规则派生的值不触发本规则，AI 识别值与人工打标值可正常触发。"}
+              </p>
+            ) : null}
+
+            <RuleTrial rule={draft} state={state} />
+          </div>
+
+          <aside className="rule-side" aria-label="配置面板">
+            {slot === "triggerDim" || slot === "actionDim" ? (
+              <DimensionPicker
+                title={slot === "triggerDim" ? "选择触发维度" : "选择结果维度"}
+                dimensions={slot === "triggerDim" ? dimensions : actionDimensions}
+                currentId={
+                  slot === "triggerDim"
+                    ? draft.trigger.dimensionId
+                    : draft.action.dimensionId
+                }
+                countOf={valueCount}
+                usage={usage}
+                blocked={(dim) =>
+                  slot === "actionDim" && dim.id === draft.trigger.dimensionId
+                    ? "已是触发维度"
+                    : undefined
+                }
+                onPick={(dimensionId) => {
+                  setSlot(undefined);
+                  if (slot === "triggerDim") {
+                    setDraft({
+                      ...draft,
+                      trigger: { ...draft.trigger, dimensionId, valueIds: [] },
+                      ...(dimensionId === draft.action.dimensionId
+                        ? { action: { dimensionId: "", valueIds: [] } }
+                        : {}),
+                    });
+                    return;
+                  }
                   setDraft({
                     ...draft,
-                    trigger: { ...draft.trigger, match },
+                    action: { dimensionId, valueIds: [] },
+                    priority:
+                      Math.max(
+                        0,
+                        ...state.rules
+                          .filter(
+                            (item) =>
+                              item.action.dimensionId === dimensionId &&
+                              item.id !== draft.id,
+                          )
+                          .map((item) => item.priority),
+                      ) + 10,
+                  });
+                }}
+                onClose={() => setSlot(undefined)}
+              />
+            ) : null}
+
+            {slot === "triggerValues" ? (
+              <ValueTreePicker
+                title="选择触发值"
+                dimension={triggerDim}
+                values={triggerValues}
+                selected={draft.trigger.valueIds}
+                single={false}
+                blocked={(value) =>
+                  value.derivedOnly
+                    ? "仅由规则生成，不能作为触发条件"
+                    : undefined
+                }
+                onChange={(ids) =>
+                  setDraft({
+                    ...draft,
+                    trigger: { ...draft.trigger, valueIds: ids },
                   })
                 }
+                onClose={() => setSlot(undefined)}
               />
-            </header>
-            <DimensionChips
-              dimensions={dimensions}
-              value={draft.trigger.dimensionId}
-              onChange={(dimensionId) =>
-                setDraft({
-                  ...draft,
-                  trigger: { ...draft.trigger, dimensionId, valueIds: [] },
-                })
-              }
-            />
-            <ValuePicker
-              values={triggerValues}
-              selected={draft.trigger.valueIds}
-              onChange={(ids) =>
-                setDraft({
-                  ...draft,
-                  trigger: { ...draft.trigger, valueIds: ids },
-                })
-              }
-            />
-          </section>
-          <div className="rule-arrow">
-            <ArrowRight size={16} />
-          </div>
-          <section className="rule-panel">
-            <header>
-              <strong>结果</strong>
-              <span className="muted">
-                {actionDim?.cardinality === "single"
-                  ? "单值维度（仅选 1 项）"
-                  : "命中后写入"}
-              </span>
-            </header>
-            <DimensionChips
-              dimensions={dimensions}
-              value={draft.action.dimensionId}
-              onChange={(dimensionId) =>
-                setDraft({
-                  ...draft,
-                  action: { dimensionId, valueIds: [] },
-                })
-              }
-            />
-            <ValuePicker
-              values={actionValues}
-              selected={draft.action.valueIds}
-              single={actionDim?.cardinality === "single"}
-              onChange={(ids) =>
-                setDraft({
-                  ...draft,
-                  action: { ...draft.action, valueIds: ids },
-                })
-              }
-            />
-          </section>
+            ) : null}
+
+            {slot === "actionValues" ? (
+              <ValueTreePicker
+                title="选择结果值"
+                dimension={actionDim}
+                values={actionValues}
+                selected={draft.action.valueIds}
+                single={actionDim?.cardinality === "single"}
+                onChange={(ids) =>
+                  setDraft({
+                    ...draft,
+                    action: { ...draft.action, valueIds: ids },
+                  })
+                }
+                onClose={() => setSlot(undefined)}
+              />
+            ) : null}
+
+            {!slot ? (
+              <div className="rule-side-hint">
+                <p>
+                  {draft.trigger.dimensionId
+                    ? "点句子里的位置可以继续调整"
+                    : "点击句子里的位置开始设置"}
+                </p>
+                <div className="rule-side-quick">
+                  <span>常用</span>
+                  {[...dimensions]
+                    .sort((a, b) => (usage[b.id] || 0) - (usage[a.id] || 0))
+                    .slice(0, 4)
+                    .map((dim) => (
+                      <button
+                        type="button"
+                        key={dim.id}
+                        onClick={() => {
+                          setDraft({
+                            ...draft,
+                            trigger: {
+                              ...draft.trigger,
+                              dimensionId: dim.id,
+                              valueIds: [],
+                            },
+                          });
+                          setSlot("triggerValues");
+                        }}
+                      >
+                        {dim.name}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            ) : null}
+          </aside>
         </div>
-        <RuleTrial rule={draft} state={state} />
       </form>
     </Dialog>
   );
@@ -494,7 +879,7 @@ function RuleEditor({
 export default function Tags() {
   const { state, user, can, update, toast } = useCMS();
   const { checkTag, similarityDialog } = useTagCheck();
-  const [tab, setTab] = useState("library");
+  const [tab, setTab] = useState("taxonomy");
   const [search, setSearch] = useState("");
   const [dimensionId, setDimensionId] = useState("");
   const [editor, setEditor] = useState<Editor>();
@@ -503,6 +888,10 @@ export default function Tags() {
   const [transfer, setTransfer] = useState<TagImportPreview>();
   const [busy, setBusy] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<Rule>();
+  /** 层级为两级：默认只看一级，按需展开，避免一屏 70 多行。 */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** 待停用的标签值：先看影响面，再决定。 */
+  const [retiring, setRetiring] = useState<Tag>();
   const fileInput = useRef<HTMLInputElement>(null);
   const activeBatch = state.uploadBatches?.find(
     (b) =>
@@ -517,25 +906,22 @@ export default function Tags() {
   const dimensions = state.tags
     .filter((t) => !t.parentId)
     .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
-  const groups = [
-    {
-      key: "taxonomy",
-      label: "分类维度",
-      hint: "业务标签，可增删",
-      list: dimensions.filter((t) => t.kind !== "enum"),
-    },
-    {
-      key: "enum",
-      label: "字段",
-      hint: "内容属性，值可维护",
-      list: dimensions.filter((t) => t.kind === "enum"),
-    },
-  ];
+  const taxonomyDimensions = dimensions.filter((t) => t.kind !== "enum");
+  const attributeDimensions = dimensions.filter((t) => t.kind === "enum");
+  const valuesOf = (id: string) => state.tags.filter((t) => t.parentId === id);
+  const rulesOf = (id: string) =>
+    state.rules.filter(
+      (r) => r.trigger.dimensionId === id || r.action.dimensionId === id,
+    );
+  const pendingOf = (id: string) =>
+    state.suggestions.filter((s) => s.parentId === id && s.status !== "已忽略")
+      .length;
+  /** 当前页签的分组（标签组 / 字典），选中项为空时落到第一个。 */
+  const paneList =
+    tab === "attributes" ? attributeDimensions : taxonomyDimensions;
   const selected =
-    dimensions.find((t) => t.id === dimensionId) || groups[0].list[0];
-  const values = selected
-    ? state.tags.filter((t) => t.parentId === selected.id)
-    : [];
+    paneList.find((t) => t.id === dimensionId) || paneList[0];
+  const values = selected ? valuesOf(selected.id) : [];
   const query = search.trim().toLowerCase();
   const shownValues = values.filter(
     (t) =>
@@ -543,13 +929,53 @@ export default function Tags() {
       t.name.toLowerCase().includes(query) ||
       (t.aliases || []).some((a) => a.toLowerCase().includes(query)),
   );
-  const rulesUsing = selected
-    ? state.rules.filter(
-        (r) =>
-          r.trigger.dimensionId === selected.id ||
-          r.action.dimensionId === selected.id,
+  /** 列表页搜索同时命中分类名与其下的标签值名。 */
+  const listMatches = (dimension: Tag) =>
+    !query ||
+    dimension.name.toLowerCase().includes(query) ||
+    valuesOf(dimension.id).some(
+      (t) =>
+        t.name.toLowerCase().includes(query) ||
+        (t.aliases || []).some((a) => a.toLowerCase().includes(query)),
+    );
+  const rulesUsing = selected ? rulesOf(selected.id) : [];
+  /** 规则按"写到哪个分类/属性"分组：同一目标内部才有先后顺序。 */
+  const ruleGroups = [
+    ...new Set(state.rules.map((r) => r.action.dimensionId)),
+  ].map((id) => ({
+    id,
+    name: dimensionName(state.tags, id),
+    rules: state.rules
+      .filter((r) => r.action.dimensionId === id)
+      .sort((a, b) => a.priority - b.priority),
+  }));
+  // 取值列表按层级铺平：搜索时直接平铺命中项，不搜索时按上级分组、折叠子类。
+  const treeMode = !!selected && !query && hasHierarchy(state.tags, selected.id);
+  const rows: { tag: Tag; depth: number; count: number }[] = [];
+  if (treeMode && selected) {
+    const seen = new Set<string>();
+    for (const root of topValuesOf(state.tags, selected.id)) {
+      const kids = childrenOf(state.tags, root.id);
+      rows.push({ tag: root, depth: 0, count: kids.length });
+      seen.add(root.id);
+      if (kids.length && expanded[root.id])
+        for (const kid of kids) {
+          rows.push({ tag: kid, depth: 1, count: 0 });
+          seen.add(kid.id);
+        }
+    }
+    // 上级已不存在的孤立子值仍然要能看见，否则数据会"消失"。
+    for (const value of values)
+      if (
+        !seen.has(value.id) &&
+        (!value.parentValueId ||
+          !values.some((item) => item.id === value.parentValueId))
       )
-    : [];
+        rows.push({ tag: value, depth: 0, count: 0 });
+  } else {
+    for (const value of shownValues)
+      rows.push({ tag: value, depth: 0, count: 0 });
+  }
 
   useEffect(() => {
     setEditor(undefined);
@@ -591,7 +1017,7 @@ export default function Tags() {
     }
   }
 
-  function openDimension(tag?: Tag) {
+  function openDimension(tag?: Tag, kind?: "taxonomy" | "enum") {
     if (!can("taxonomy")) return;
     setError("");
     setEditor({
@@ -605,15 +1031,15 @@ export default function Tags() {
             parentId: null,
             enabled: true,
             external: false,
-            kind: "taxonomy",
-            cardinality: "multi",
-            scope: "material",
-            ai: "closed",
-            merge: "union",
+            kind: kind || "taxonomy",
+            cardinality: kind === "enum" ? "single" : "multi",
+            scope: kind === "enum" ? "material" : "material",
+            ai: kind === "enum" ? "none" : "closed",
+            merge: kind === "enum" ? "priority" : "union",
           },
     });
   }
-  function openValue(tag?: Tag) {
+  function openValue(tag?: Tag, parentValueId?: string) {
     if (!selected || !can("taxonomy")) return;
     setError("");
     setEditor({
@@ -625,6 +1051,7 @@ export default function Tags() {
             id: "",
             name: "",
             parentId: selected.id,
+            parentValueId,
             enabled: true,
             external: false,
             order: values.length + 1,
@@ -651,7 +1078,9 @@ export default function Tags() {
         draft: { ...editor.draft, ai: "none", scope: "material" },
       };
     if (editor.kind === "value") {
-      const message = validateTag(state.tags, tag);
+      const message =
+        parentValueError(state.tags, tag, tag.parentValueId) ||
+        validateTag(state.tags, tag);
       if (message) return setError(message);
     }
     try {
@@ -691,7 +1120,7 @@ export default function Tags() {
       if (ok) {
         setEditor(undefined);
         setDimensionId(tag.parentId || tag.id);
-        toast(editor.kind === "dimension" ? "维度已保存" : "取值已保存");
+        toast(editor.kind === "dimension" ? "设置已保存" : "已保存");
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "保存失败。");
@@ -804,27 +1233,6 @@ export default function Tags() {
     if (ok && changed) toast(`已重算 ${changed} 份内容`);
   }
   function toggleValue(tag: Tag) {
-    if (tag.enabled) {
-      const refRules = state.rules.filter(
-        (r) =>
-          r.enabled &&
-          (r.trigger.valueIds.includes(tag.id) ||
-            r.action.valueIds.includes(tag.id)),
-      );
-      const fallbackDim = state.tags.find(
-        (t) => !t.parentId && t.fallbackId === tag.id,
-      );
-      const hints: string[] = [];
-      if (refRules.length)
-        hints.push(`当前有 ${refRules.length} 条启用规则正在引用该取值`);
-      if (fallbackDim)
-        hints.push(`该取值正作为字段「${fallbackDim.name}」的兜底值`);
-      if (
-        hints.length &&
-        !window.confirm(`${hints.join("；")}。确认停用「${tag.name}」并立即重算当前版本？`)
-      )
-        return;
-    }
     let changed = 0;
     const ok = update(
       (s) => {
@@ -846,10 +1254,63 @@ export default function Tags() {
       );
   }
 
+  /** 设为默认值：同一字典只有一个，点已选中的那一个即取消。 */
+  function setDefault(dim: Tag, valueId?: string) {
+    if (!can("taxonomy")) return;
+    const target = valueId
+      ? state.tags.find((t) => t.id === valueId)
+      : undefined;
+    if (valueId && !target) return;
+    const ok = update(
+      (s) => {
+        const root = s.tags.find((t) => t.id === dim.id);
+        if (root) root.fallbackId = target?.id;
+      },
+      {
+        action: target ? "设置默认值" : "取消默认值",
+        object: target ? `${dim.name} · ${target.name}` : dim.name,
+        category: "标签",
+        module: "标签管理",
+      },
+      "taxonomy",
+    );
+    if (ok) toast(target ? `默认值已设为「${target.name}」` : "已取消默认值");
+  }
+
+  /** 顺序即优先级：与同目标的上/下一条交换优先级，再重算。 */
+  function moveRule(rule: Rule, direction: -1 | 1) {
+    if (!can("taxonomy")) return;
+    const group = state.rules
+      .filter((r) => r.action.dimensionId === rule.action.dimensionId)
+      .sort((a, b) => a.priority - b.priority);
+    const index = group.findIndex((r) => r.id === rule.id);
+    const other = group[index + direction];
+    if (!other) return;
+    const ok = update(
+      (s) => {
+        const a = s.rules.find((r) => r.id === rule.id);
+        const b = s.rules.find((r) => r.id === other.id);
+        if (!a || !b) return;
+        const swap = a.priority;
+        a.priority = b.priority;
+        b.priority = swap;
+        recalcRules(s);
+      },
+      {
+        action: "调整规则顺序",
+        object: rule.name,
+        category: "标签",
+        module: "标签管理",
+      },
+      "taxonomy",
+    );
+    if (ok) toast(direction < 0 ? "已提高优先级" : "已降低优先级");
+  }
+
   return (
     <div>
       <PageHeader
-        title="标签与规则"
+        title="标签管理"
         action={
           <>
             <Button
@@ -859,7 +1320,7 @@ export default function Tags() {
                 else setMatching(true);
               }}
             >
-              同步最新标签到文件
+              批量打标
             </Button>
             <Button
               disabled={!can("taxonomy") || busy}
@@ -871,13 +1332,13 @@ export default function Tags() {
               disabled={!can("export") || busy}
               onClick={() => void exportTags()}
             >
-              导出全部标签
+              导出
             </Button>
             <Button
               disabled={!can("taxonomy") || busy}
               onClick={() => void exportTags(true)}
             >
-              下载模板
+              模板
             </Button>
           </>
         }
@@ -908,39 +1369,48 @@ export default function Tags() {
       ) : null}
       <Tabs
         items={[
-          { key: "library", label: "维度与值" },
-          { key: "rules", label: "派生规则", count: state.rules.length },
+          { key: "taxonomy", label: "标签", count: taxonomyDimensions.length },
+          { key: "attributes", label: "字典", count: attributeDimensions.length },
+          { key: "rules", label: "规则", count: state.rules.length },
           {
-            key: "recommended",
+            key: "suggested",
             label: "推荐标签",
             count: state.suggestions.filter((s) => s.status !== "已忽略")
               .length,
           },
         ]}
         value={tab}
-        onChange={setTab}
+        onChange={(key) => {
+          setTab(key);
+          setDimensionId("");
+          setSearch("");
+        }}
       />
-      {tab === "recommended" ? (
+      {tab === "suggested" ? (
         <RecommendedTags key={user?.id} />
       ) : tab === "rules" ? (
         <>
           <section className="panel">
-            <div className="section-heading">
-              <div>
-                <h2>派生规则</h2>
-                <p>{state.rules.length} 条</p>
-              </div>
-              <div className="actions">
-                <Button
-                  variant="primary"
-                  icon={<Plus size={16} />}
-                  disabled={!can("taxonomy")}
-                  onClick={() =>
+            <div className="list-toolbar">
+              <h2>规则</h2>
+              <Button
+                variant="primary"
+                icon={<Plus size={16} />}
+                disabled={!can("taxonomy")}
+                onClick={() =>
                   setRuleDraft({
                     id: "",
                     name: "",
                     enabled: true,
-                    priority: 50,
+                    priority:
+                      Math.max(
+                        0,
+                        ...state.rules
+                          .filter(
+                            (r) => r.action.dimensionId === VISIBILITY_FIELD,
+                          )
+                          .map((r) => r.priority),
+                      ) + 10,
                     trigger: {
                       dimensionId: dimensions[0]?.id || "",
                       valueIds: [],
@@ -953,291 +1423,464 @@ export default function Tags() {
                   })
                 }
               >
-                  新建规则
-                </Button>
-              </div>
+                新建规则
+              </Button>
             </div>
             {state.rules.length ? (
-              <div className="rule-list">
-                {[...state.rules]
-                  .sort((a, b) => a.priority - b.priority)
-                  .map((rule) => {
-                    const partial = rule.action.valueIds.some(
-                      (id) => !state.tags.find((t) => t.id === id)?.enabled,
-                    );
-                    const chips = (ids: string[]) =>
-                      ids.slice(0, 3).map((id) => (
-                        <span className="flow-chip" key={id}>
-                          {state.tags.find((t) => t.id === id)?.name ||
-                            "已删除"}
-                        </span>
-                      ));
-                    return (
-                      <article
-                        className={`rule-card ${rule.enabled ? "" : "off"}`}
-                        key={rule.id}
-                      >
-                        <div className="rule-card-body">
-                          <div className="rule-card-title">
-                            <strong>{rule.name}</strong>
-                            {!rule.enabled ? (
-                              <span className="pill">已停用</span>
-                            ) : null}
-                            {partial ? (
-                              <span className="pill warn">结果部分不可用</span>
-                            ) : null}
-                          </div>
-                          <div className="rule-flow">
-                            <div className="flow-side">
-                              <span className="flow-label">
+              <div className="rule-groups">
+                {ruleGroups.map((group) => (
+                  <section className="rule-group" key={group.id}>
+                    <div className="rule-group-head">
+                      <span>→ {group.name}</span>
+                    </div>
+                    {group.rules.map((rule, index) => {
+                      const partial = rule.action.valueIds.some(
+                        (id) => !state.tags.find((t) => t.id === id)?.enabled,
+                      );
+                      const chips = (ids: string[]) =>
+                        ids.slice(0, 3).map((id) => (
+                          <span className="flow-chip" key={id}>
+                            {state.tags.find((t) => t.id === id)?.name ||
+                              "已删除"}
+                          </span>
+                        ));
+                      return (
+                        <article
+                          className={`rule-sentence ${rule.enabled ? "" : "off"}`}
+                          key={rule.id}
+                        >
+                          <div className="rule-sentence-body">
+                            <p className="rule-sentence-text">
+                              <span className="rule-word">当</span>
+                              <span className="rule-slot">
                                 {dimensionName(
                                   state.tags,
                                   rule.trigger.dimensionId,
                                 )}
-                                <i>
-                                  {rule.trigger.match === "all"
-                                    ? "全部命中"
-                                    : "任一命中"}
-                                </i>
                               </span>
-                              <div className="flow-chips">
+                              <span className="rule-word">
+                                {rule.trigger.match === "all"
+                                  ? "同时是"
+                                  : "是"}
+                              </span>
+                              <span className="rule-chips">
                                 {chips(rule.trigger.valueIds)}
                                 {rule.trigger.valueIds.length > 3 ? (
                                   <span className="flow-more">
                                     +{rule.trigger.valueIds.length - 3}
                                   </span>
                                 ) : null}
-                              </div>
-                            </div>
-                            <ArrowRight size={14} className="flow-arrow" />
-                            <div className="flow-side">
-                              <span className="flow-label">
+                              </span>
+                              <span className="rule-word">时，把</span>
+                              <span className="rule-slot">
                                 {dimensionName(
                                   state.tags,
                                   rule.action.dimensionId,
                                 )}
                               </span>
-                              <div className="flow-chips">
+                              <span className="rule-word">设为</span>
+                              <span className="rule-chips">
                                 {chips(rule.action.valueIds)}
                                 {rule.action.valueIds.length > 3 ? (
                                   <span className="flow-more">
                                     +{rule.action.valueIds.length - 3}
                                   </span>
                                 ) : null}
-                              </div>
-                            </div>
+                              </span>
+                              {!rule.enabled ? (
+                                <span className="rule-tag off">已停用</span>
+                              ) : null}
+                              {partial ? (
+                                <span className="rule-tag off">结果不可用</span>
+                              ) : null}
+                              {state.tags.find(
+                                (t) => t.id === rule.action.dimensionId,
+                              )?.cardinality === "single" &&
+                              rule.action.valueIds.length > 1 ? (
+                                <span className="rule-tag off">
+                                  单值目标 · 只用第 1 个
+                                </span>
+                              ) : null}
+                            </p>
                           </div>
-                        </div>
-                        <div className="rule-card-side">
-                          <span className="rule-priority">P{rule.priority}</span>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`${rule.enabled ? "停用" : "启用"}规则 ${rule.name}`}
-                            title={rule.enabled ? "停用" : "启用"}
-                            disabled={!can("taxonomy")}
-                            onClick={() => toggleRule(rule)}
-                          >
-                            {rule.enabled ? (
-                              <PowerOff size={15} />
-                            ) : (
-                              <Power size={15} />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`编辑规则 ${rule.name}`}
-                            title="编辑"
-                            disabled={!can("taxonomy")}
-                            onClick={() => setRuleDraft(structuredClone(rule))}
-                          >
-                            <Pencil size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn danger"
-                            aria-label={`删除规则 ${rule.name}`}
-                            title="删除"
-                            disabled={!can("taxonomy")}
-                            onClick={() => removeRule(rule)}
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                      </article>
-                    );
-                  })}
+                          <div className="rule-sentence-side">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`上移规则 ${rule.name}`}
+                              title="上移"
+                              disabled={!can("taxonomy") || index === 0}
+                              onClick={() => moveRule(rule, -1)}
+                            >
+                              <ArrowUp size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`下移规则 ${rule.name}`}
+                              title="下移"
+                              disabled={
+                                !can("taxonomy") ||
+                                index === group.rules.length - 1
+                              }
+                              onClick={() => moveRule(rule, 1)}
+                            >
+                              <ArrowDown size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`${rule.enabled ? "停用" : "启用"}规则 ${rule.name}`}
+                              title={rule.enabled ? "停用" : "启用"}
+                              disabled={!can("taxonomy")}
+                              onClick={() => toggleRule(rule)}
+                            >
+                              {rule.enabled ? (
+                                <PowerOff size={15} />
+                              ) : (
+                                <Power size={15} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`编辑规则 ${rule.name}`}
+                              title="编辑"
+                              disabled={!can("taxonomy")}
+                              onClick={() =>
+                                setRuleDraft(structuredClone(rule))
+                              }
+                            >
+                              <Pencil size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              aria-label={`删除规则 ${rule.name}`}
+                              title="删除"
+                              disabled={!can("taxonomy")}
+                              onClick={() => removeRule(rule)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </section>
+                ))}
               </div>
             ) : (
               <Empty
                 title="还没有派生规则"
-                description="配置一条“触发 → 结果”关系。"
+                description="规则用来「满足条件就自动填」。例：当内容类型是「指南共识」时，把用户可见范围设为「全部三类用户」。"
               />
             )}
           </section>
         </>
       ) : (
-        <>
-          <div className="taxonomy-toolbar">
-            <SearchBox
-              value={search}
-              onChange={setSearch}
-              placeholder="搜索取值名称或别名"
-            />
-          </div>
-          {!can("taxonomy") ? (
-            <p className="permission-note">
-              当前角色仅可查看标签，新增、编辑与启停需要标签管理权限。
-            </p>
-          ) : null}
-          <div className="taxonomy-layout">
-            <section className="primary-list panel" aria-label="维度">
-              {groups.map((group) => (
-                <div key={group.key} className="dimension-group">
-                  <div className="dimension-group-head">
-                    <strong>{group.label}</strong>
-                    <small className="muted">{group.hint}</small>
-                  </div>
-                  {group.list.map((dim) => {
-                    const children = state.tags.filter(
-                      (t) => t.parentId === dim.id,
-                    );
-                    return (
-                      <div
-                        key={dim.id}
-                        className={`primary-row ${selected?.id === dim.id ? "active" : ""}`}
-                      >
-                        <button
-                          type="button"
-                          aria-pressed={selected?.id === dim.id}
-                          onClick={() => setDimensionId(dim.id)}
-                        >
-                          <strong>
-                            {dim.name}
-                            {dim.cardinality === "single" ? (
-                              <i className="primary-single-mark">单值</i>
-                            ) : null}
-                            {dim.kind === "enum" ? (
-                              <i className="primary-preset-mark">字段</i>
-                            ) : null}
-                          </strong>
-                          <span>
-                            {children.length} 个取值
-                            {dim.ai === "none" ? " · 不参与 AI" : ""}
-                          </span>
-                          {!dim.enabled ? <Badge>已停用</Badge> : null}
-                        </button>
-                        {selected?.id === dim.id ? (
-                          <Button
-                            variant="ghost"
-                            aria-label={`编辑维度 ${dim.name}`}
-                            disabled={!can("taxonomy")}
-                            icon={<Pencil size={16} />}
-                            onClick={() => openDimension(dim)}
-                          />
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {!group.list.length ? <p className="muted">暂无</p> : null}
-                </div>
-              ))}
-              <Button
-                icon={<Plus size={16} />}
-                disabled={!can("taxonomy")}
-                onClick={() => openDimension()}
+        <div className="tag-split">
+          <aside
+            className="group-pane"
+            aria-label={tab === "attributes" ? "字典" : "标签组"}
+          >
+            {paneList.filter(listMatches).map((dim) => (
+              <button
+                key={dim.id}
+                type="button"
+                className={`group-item ${selected?.id === dim.id ? "on" : ""}`}
+                aria-current={selected?.id === dim.id ? "true" : undefined}
+                title={dimensionHint(dim)}
+                onClick={() => setDimensionId(dim.id)}
               >
-                新增维度
-              </Button>
-            </section>
-            <section className="secondary-panel panel" aria-label="取值">
-              <div className="section-heading">
-                <div>
-                  <h2>{selected?.name || "取值"}</h2>
-                  <p>
-                    {selected
-                      ? [
-                          selected.kind === "enum" ? "字段" : "分类维度",
-                          selected.cardinality === "single" ? "单值" : "多值",
-                          selected.ai === "none"
-                            ? "不参与 AI"
-                            : selected.ai === "open"
-                              ? "AI 开放匹配"
-                              : "AI 闭集匹配",
-                          `被 ${rulesUsing.length} 条规则引用`,
-                        ].join(" · ")
-                      : ""}
-                  </p>
+                <span>{dim.name}</span>
+                <i>{valuesOf(dim.id).length}</i>
+              </button>
+            ))}
+            {!paneList.filter(listMatches).length ? (
+              <p className="group-empty">没有匹配项</p>
+            ) : null}
+            <button
+              type="button"
+              className="group-add"
+              disabled={!can("taxonomy")}
+              onClick={() =>
+                openDimension(
+                  undefined,
+                  tab === "attributes" ? "enum" : "taxonomy",
+                )
+              }
+            >
+              ＋ 新建{tab === "attributes" ? "字典" : "分类"}
+            </button>
+          </aside>
+          <section className="value-pane">
+            {selected ? (
+              <>
+                <div className="pane-head">
+                  <div className="pane-title">
+                    <h2>{selected.name}</h2>
+                    <p>
+                      {detailMeta(selected, state.tags)}
+                      {rulesUsing.length
+                        ? ` · 被 ${rulesUsing.length} 条规则引用`
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="pane-actions">
+                    <Button
+                      icon={<SlidersHorizontal size={15} />}
+                      disabled={!can("taxonomy")}
+                      onClick={() => openDimension(selected)}
+                    >
+                      设置
+                    </Button>
+                    <Button
+                      variant="primary"
+                      icon={<Plus size={16} />}
+                      disabled={!can("taxonomy")}
+                      onClick={() => openValue()}
+                    >
+                      {selected.kind === "enum" ? "新增字典项" : "新增标签"}
+                    </Button>
+                  </div>
                 </div>
-                <Button
-                  variant="primary"
-                  icon={<Plus size={16} />}
-                  disabled={!selected || !can("taxonomy")}
-                  onClick={() => openValue()}
-                >
-                  新增取值
-                </Button>
-              </div>
-              <div className="value-list">
-                {shownValues.map((tag) => (
-                  <article className="value-row" key={tag.id}>
-                    <div className="value-main">
-                      <strong>{tag.name}</strong>
-                      {tag.aliases?.length ? (
-                        <small>别名：{tag.aliases.join("、")}</small>
-                      ) : null}
-                    </div>
-                    <div className="value-badges">
-                      {!availableTag(state.tags, tag) ? (
-                        <Badge>
-                          {!tag.enabled ? "已停用" : "维度已停用"}
-                        </Badge>
-                      ) : null}
-                      {tag.derivedOnly ? (
-                        <Badge tone="blue">仅规则产生</Badge>
-                      ) : null}
-                      {tag.external ? (
-                        <small className="muted">对外</small>
-                      ) : null}
-                    </div>
-                    <div className="value-actions">
-                        <Button
-                          variant="ghost"
-                          disabled={!can("taxonomy")}
-                          aria-label={`${tag.enabled ? "停用" : "启用"}取值 ${tag.name}`}
-                          onClick={() => toggleValue(tag)}
-                        >
-                          {tag.enabled ? "停用" : "启用"}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          icon={<Pencil size={14} />}
-                          disabled={!can("taxonomy")}
-                          aria-label={`编辑取值 ${tag.name}`}
-                          onClick={() => openValue(tag)}
-                        >
-                          编辑
-                        </Button>
-                      </div>
-                  </article>
-                ))}
-              </div>
-              {!shownValues.length ? (
-                <Empty
-                  title={values.length ? "没有匹配的取值" : "还没有取值"}
-                  description={
-                    values.length
-                      ? "换个关键词试试。"
-                      : "在这个维度下添加取值，供内容选用。"
-                  }
-                />
-              ) : null}
-            </section>
-          </div>
-        </>
+                <div className="pane-toolbar">
+                  <span className="pane-count">
+                    {values.length} 个
+                    {selected.kind === "enum" ? "字典项" : "标签"}
+                  </span>
+                  <SearchBox
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="搜索名称或别名"
+                  />
+                </div>
+                <table className="data-table dense value-table">
+                  <colgroup>
+                    <col />
+                    <col
+                      style={{ width: selected.kind === "enum" ? 72 : 170 }}
+                    />
+                    <col style={{ width: 72 }} />
+                    <col style={{ width: 84 }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th>{selected.kind === "enum" ? "默认" : "别名"}</th>
+                      <th>状态</th>
+                      <th className="ops-col">
+                        <span className="sr-only">操作</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(({ tag, depth, count }) => (
+                      <tr key={tag.id} className={depth ? "child" : ""}>
+                        <td>
+                          <div className="value-cell">
+                            {!count && treeMode ? (
+                              <span
+                                className="value-gutter"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                            {count ? (
+                              <button
+                                type="button"
+                                className="value-fold"
+                                aria-expanded={!!expanded[tag.id]}
+                                aria-label={`${expanded[tag.id] ? "收起" : "展开"}${tag.name}`}
+                                onClick={() =>
+                                  setExpanded((prev) => ({
+                                    ...prev,
+                                    [tag.id]: !prev[tag.id],
+                                  }))
+                                }
+                              >
+                                <span
+                                  className={`tri ${expanded[tag.id] ? "open" : ""}`}
+                                />
+                              </button>
+                            ) : null}
+                            <span className="value-name">{tag.name}</span>
+                            {count ? (
+                              <i className="flag-count">{count}</i>
+                            ) : null}
+                            {tag.derivedOnly ? (
+                              <i className="flag-auto">自动</i>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="def-cell">
+                          {selected.kind === "enum" ? (
+                            selected.fallbackId === tag.id ? (
+                              <button
+                                type="button"
+                                className="def-on"
+                                aria-label={`取消默认值 ${tag.name}`}
+                                title="取消默认值"
+                                disabled={!can("taxonomy")}
+                                onClick={() => setDefault(selected)}
+                              >
+                                默认
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="def-set"
+                                aria-label={`把 ${tag.name} 设为默认值`}
+                                disabled={!can("taxonomy")}
+                                onClick={() => setDefault(selected, tag.id)}
+                              >
+                                设为默认
+                              </button>
+                            )
+                          ) : (
+                            tag.aliases?.join("、") || "—"
+                          )}
+                        </td>
+                        <td className="muted">
+                          {tag.enabled ? "启用" : "已停用"}
+                        </td>
+                        <td className="ops-col">
+                          <div className="row-ops">
+                            {selected.kind !== "enum" && depth === 0 ? (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                aria-label={`在 ${tag.name} 下新增标签`}
+                                title="新增子标签"
+                                disabled={!can("taxonomy")}
+                                onClick={() => {
+                                  setExpanded((prev) => ({
+                                    ...prev,
+                                    [tag.id]: true,
+                                  }));
+                                  openValue(undefined, tag.id);
+                                }}
+                              >
+                                <Plus size={15} />
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`${tag.enabled ? "停用" : "启用"} ${tag.name}`}
+                              title={tag.enabled ? "停用" : "启用"}
+                              disabled={!can("taxonomy")}
+                              onClick={() =>
+                                tag.enabled
+                                  ? setRetiring(tag)
+                                  : toggleValue(tag)
+                              }
+                            >
+                              {tag.enabled ? (
+                                <PowerOff size={15} />
+                              ) : (
+                                <Power size={15} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`编辑 ${tag.name}`}
+                              title="编辑"
+                              disabled={!can("taxonomy")}
+                              onClick={() => openValue(tag)}
+                            >
+                              <Pencil size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!rows.length ? (
+                  <p className="table-empty">还没有值</p>
+                ) : null}
+              </>
+            ) : (
+              <p className="table-empty">
+                还没有{tab === "attributes" ? "字典" : "标签组"}
+              </p>
+            )}
+          </section>
+        </div>
       )}
       {matching ? <SyncTagsDialog onClose={() => setMatching(false)} /> : null}
+      {retiring ? (
+        <Dialog
+          title={`停用「${retiring.name}」`}
+          onClose={() => setRetiring(undefined)}
+          footer={
+            <>
+              <Button onClick={() => setRetiring(undefined)}>取消</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const target = retiring;
+                  setRetiring(undefined);
+                  toggleValue(target);
+                }}
+              >
+                仍要停用
+              </Button>
+            </>
+          }
+        >
+          <ul className="retire-list">
+            <li>
+              <strong>
+                {
+                  state.rules.filter(
+                    (r) =>
+                      r.enabled &&
+                      (r.trigger.valueIds.includes(retiring.id) ||
+                        r.action.valueIds.includes(retiring.id)),
+                  ).length
+                }
+              </strong>{" "}
+              条启用规则在用这个值，停用后不再由它触发或产出
+            </li>
+            <li>
+              <strong>
+                {
+                  state.assets.filter((asset) =>
+                    asset.versions.some(
+                      (version) =>
+                        version.tags.some(
+                          (binding) => binding.tagId === retiring.id,
+                        ) ||
+                        Object.values(version.fields || {}).some((list) =>
+                          list.includes(retiring.id),
+                        ),
+                    ),
+                  ).length
+                }
+              </strong>{" "}
+              份内容已有这个标注，标注会保留并标记「已停用」，不会被删除
+            </li>
+            <li>
+              AI 与人工都不会再选中它；重新启用后可以恢复
+            </li>
+            {state.tags.find((t) => !t.parentId && t.fallbackId === retiring.id)
+              ? (() => {
+                  const owner = state.tags.find(
+                    (t) => !t.parentId && t.fallbackId === retiring.id,
+                  )!;
+                  return (
+                    <li className="warn-text">
+                      它正作为「{owner.name}」的默认值，停用后该属性会留空
+                    </li>
+                  );
+                })()
+              : null}
+          </ul>
+        </Dialog>
+      ) : null}
       {transfer ? (
         <Dialog
           wide
@@ -1370,10 +2013,11 @@ export default function Tags() {
       ) : null}
       {editor ? (
         <Dialog
+          drawer
           title={
             editor.kind === "dimension"
-              ? `${editor.id ? "编辑" : "新增"}${editor.draft.kind === "enum" ? "字段" : "维度"}`
-              : `${editor.id ? "编辑" : "新增"}取值`
+              ? `${editor.id ? "" : "新建"}${editor.draft.kind === "enum" ? "字典" : "标签组"}${editor.id ? "设置" : ""}`
+              : `${editor.id ? "编辑" : "新增"}${editor.draft.parentId && state.tags.find((t) => t.id === editor.draft.parentId)?.kind === "enum" ? "字典项" : "标签"}`
           }
           onClose={() => setEditor(undefined)}
           footer={
@@ -1412,23 +2056,61 @@ export default function Tags() {
             </Field>
             {editor.kind === "value" ? (
               <>
-                <Field label="别名">
-                  <textarea
-                    className="input"
-                    rows={3}
-                    value={(editor.draft.aliases || []).join("\n")}
-                    placeholder={"如：艾瑞卡\n艾坦"}
+                {state.tags.find((t) => t.id === editor.draft.parentId)?.kind ===
+                "enum" ? null : (
+                  <Field label="别名">
+                    <textarea
+                      className="input"
+                      rows={3}
+                      value={(editor.draft.aliases || []).join("\n")}
+                      placeholder={"如：艾瑞卡\n艾坦"}
+                      onChange={(event) =>
+                        setEditor({
+                          ...editor,
+                          draft: {
+                            ...editor.draft,
+                            aliases: parseAliases(event.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                )}
+                {state.tags.find(
+                  (t) => t.id === editor.draft.parentId,
+                )?.kind === "enum" ? null : (
+                <Field label="上级标签">
+                  <select
+                    className="select"
+                    value={editor.draft.parentValueId || ""}
                     onChange={(event) =>
                       setEditor({
                         ...editor,
                         draft: {
                           ...editor.draft,
-                          aliases: parseAliases(event.target.value),
+                          parentValueId: event.target.value || undefined,
                         },
                       })
                     }
-                  />
+                  >
+                    <option value="">不挂上级（作为一级）</option>
+                    {values
+                      .filter(
+                        (v) =>
+                          v.id !== editor.id &&
+                          !v.parentValueId &&
+                          !descendantIds(state.tags, editor.id || "").includes(
+                            v.id,
+                          ),
+                      )
+                      .map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                  </select>
                 </Field>
+                )}
                 <label className="actions">
                   <input
                     type="checkbox"
@@ -1443,46 +2125,75 @@ export default function Tags() {
                       })
                     }
                   />
-                  仅由规则产生
+                  仅由规则生成
                 </label>
+                {editor.draft.derivedOnly ? (
+                  <small className="muted" style={{ marginTop: -8 }}>
+                    AI 与人工都不能直接选，只能由规则写入。
+                  </small>
+                ) : null}
               </>
             ) : (
               <>
-                {editor.id ? null : (
-                  <Field label="类型">
-                    <Segmented
-                      value={editor.draft.kind || "taxonomy"}
+                <Field label="必填">
+                  <Segmented
+                    value={editor.draft.required ? "yes" : "no"}
+                    options={[
+                      { value: "no", label: "否" },
+                      { value: "yes", label: "是" },
+                    ]}
+                    onChange={(value) =>
+                      setEditor({
+                        ...editor,
+                        draft: {
+                          ...editor.draft,
+                          required: value === "yes" || undefined,
+                          expanded: undefined,
+                        },
+                      })
+                    }
+                  />
+                </Field>
+                <Field label="确认打标时">
+                  <span
+                    title={
+                      editor.draft.required
+                        ? "必填项在确认页固定展开，这一项不生效"
+                        : undefined
+                    }
+                    style={{ display: "block" }}
+                  >
+                  <Segmented
+                    disabled={!!editor.draft.required}
+                    value={
+                      editor.draft.required
+                        ? "open"
+                        : editor.draft.expanded === false
+                          ? "folded"
+                          : "open"
+                    }
                       options={[
-                        { value: "taxonomy", label: "分类维度" },
-                        { value: "enum", label: "字段" },
+                        { value: "open", label: "展开核对" },
+                        { value: "folded", label: "收起" },
                       ]}
-                      onChange={(kind) =>
-                        setEditor({
-                          ...editor,
-                          draft: {
-                            ...editor.draft,
-                            kind,
-                            ai: kind === "enum" ? "none" : "closed",
-                            scope:
-                              kind === "enum" ? "material" : editor.draft.scope,
-                            humanEditable: kind === "enum" ? true : undefined,
-                          },
-                        })
-                      }
-                    />
-                    <small className="muted">
-                      {editor.draft.kind === "enum"
-                        ? "内容固定属性，固定不参与 AI 且仅作用于材料级。"
-                        : "业务标签，取值可自由增删。"}
-                    </small>
-                  </Field>
-                )}
-                <Field label="基数">
+                    onChange={(value) =>
+                      setEditor({
+                        ...editor,
+                        draft: {
+                          ...editor.draft,
+                          expanded: value === "open",
+                        },
+                      })
+                    }
+                  />
+                  </span>
+                </Field>
+                <Field label="选择方式">
                   <Segmented
                     value={editor.draft.cardinality || "multi"}
                     options={[
-                      { value: "single", label: "单值" },
-                      { value: "multi", label: "多值" },
+                      { value: "single", label: "单选" },
+                      { value: "multi", label: "多选" },
                     ]}
                     onChange={(cardinality) =>
                       setEditor({
@@ -1501,32 +2212,19 @@ export default function Tags() {
                   {previous?.cardinality === "multi" &&
                   editor.draft.cardinality === "single" ? (
                     <small className="muted">
-                      切换为单值后，存量多值保持现状，下次编辑或重算时按单值规则收敛。
+                      {rulesUsing.length
+                        ? `会收紧 ${rulesUsing.length} 条相关规则：结果存在多个值时只取第一个。`
+                        : "旧文件已有的多个值不会自动删，下次编辑或重算时才收敛。"}
                     </small>
                   ) : null}
                 </Field>
                 {editor.draft.kind === "enum" ? null : (
-                  <Field label="AI 匹配">
-                    <Segmented
-                      value={editor.draft.ai || "closed"}
-                      options={[
-                        { value: "closed", label: "闭集" },
-                        { value: "open", label: "开放" },
-                        { value: "none", label: "不参与" },
-                      ]}
-                      onChange={(ai) =>
-                        setEditor({ ...editor, draft: { ...editor.draft, ai } })
-                      }
-                    />
-                  </Field>
-                )}
-                {editor.draft.kind === "enum" ? null : (
-                  <Field label="作用域">
+                  <Field label="标注位置">
                     <Segmented
                       value={editor.draft.scope || "material"}
                       options={[
-                        { value: "material", label: "材料级" },
-                        { value: "page", label: "页级" },
+                        { value: "material", label: "整份内容" },
+                        { value: "page", label: "按页" },
                         { value: "both", label: "两者" },
                       ]}
                       onChange={(scope) =>
@@ -1538,69 +2236,21 @@ export default function Tags() {
                     />
                   </Field>
                 )}
-                {editor.draft.kind === "enum" ? (
-                  <>
-                    <Field label="合并策略">
-                      <Segmented
-                        disabled={editor.draft.cardinality === "single"}
-                        value={
-                          editor.draft.cardinality === "single"
-                            ? "priority"
-                            : editor.draft.merge || "union"
-                        }
-                        options={[
-                          { value: "union", label: "并集" },
-                          { value: "priority", label: "优先级" },
-                        ]}
-                        onChange={(merge) =>
-                          setEditor({
-                            ...editor,
-                            draft: { ...editor.draft, merge },
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field label="兜底值">
-                      <select
-                        className="select"
-                        value={editor.draft.fallbackId || ""}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            draft: {
-                              ...editor.draft,
-                              fallbackId: event.target.value || undefined,
-                            },
-                          })
-                        }
-                      >
-                        <option value="">不设置</option>
-                        {values.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <label className="actions">
-                      <input
-                        type="checkbox"
-                        checked={!!editor.draft.humanEditable}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            draft: {
-                              ...editor.draft,
-                              humanEditable:
-                                event.target.checked || undefined,
-                            },
-                          })
-                        }
-                      />
-                      允许人工修改
-                    </label>
-                  </>
-                ) : null}
+                {editor.draft.kind === "enum" ? null : (
+                  <Field label="AI 打标">
+                    <Segmented
+                      value={editor.draft.ai || "closed"}
+                      options={[
+                        { value: "closed", label: "仅匹配已有" },
+                        { value: "open", label: "可发现新词" },
+                        { value: "none", label: "关闭" },
+                      ]}
+                      onChange={(ai) =>
+                        setEditor({ ...editor, draft: { ...editor.draft, ai } })
+                      }
+                    />
+                  </Field>
+                )}
               </>
             )}
             {editor.kind === "value" ? (

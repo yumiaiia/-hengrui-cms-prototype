@@ -593,27 +593,42 @@ export default function UploadWizard() {
                   </div>
                   <div
                     className="upload-asset-summary"
-                    aria-label={`${item.v.title}的补充信息`}
+                    aria-label={`${item.v.title}的补充素材`}
                   >
-                    <span className={item.v.cover ? "is-filled" : ""}>
-                      封面 {item.v.cover ? "已设置" : "未设置"}
-                    </span>
-                    <span className={item.v.thumbnail ? "is-filled" : ""}>
-                      缩略图 {item.v.thumbnail ? "已设置" : "未设置"}
-                    </span>
-                    <span
-                      className={item.v.videos?.length ? "is-filled" : ""}
+                    <button
+                      type="button"
+                      className={item.v.cover ? "is-filled" : ""}
+                      title="为这份文件补充封面"
+                      onClick={() => setDetailId(item.id)}
                     >
-                      视频 {item.v.videos?.length || 0}/3
-                    </span>
+                      {item.v.cover ? "✓ 封面" : "+ 封面"}
+                    </button>
+                    <button
+                      type="button"
+                      className={item.v.thumbnail ? "is-filled" : ""}
+                      title="为这份文件补充缩略图"
+                      onClick={() => setDetailId(item.id)}
+                    >
+                      {item.v.thumbnail ? "✓ 缩略图" : "+ 缩略图"}
+                    </button>
+                    <button
+                      type="button"
+                      className={item.v.videos?.length ? "is-filled" : ""}
+                      title="上传这份文件的配套视频（最多 3 个）"
+                      onClick={() => setDetailId(item.id)}
+                    >
+                      {item.v.videos?.length
+                        ? `✓ 视频 ${item.v.videos.length}/3`
+                        : "+ 视频"}
+                    </button>
                   </div>
                   <button
                     type="button"
                     className="text-link file-info-button"
-                    aria-label={`补充${item.v.fileName}信息`}
+                    aria-label={`补充${item.v.fileName}的封面、缩略图与视频`}
                     onClick={() => setDetailId(item.id)}
                   >
-                    补充信息
+                    补充素材
                   </button>
                   <Badge
                     tone={
@@ -726,7 +741,7 @@ export default function UploadWizard() {
       {detail ? (
         <Dialog
           wide
-          title={`补充内容信息 · ${detail.v.title}`}
+          title={`补充素材与信息 · ${detail.v.title}`}
           onClose={() => {
             if (!metadataBusy && !locked.current) setDetailId(undefined);
           }}
@@ -742,6 +757,11 @@ export default function UploadWizard() {
         >
           <p className="metadata-file-context">
             当前文件：{detail.v.fileName} · 以下信息仅用于这份文件
+          </p>
+          <p className="metadata-media-hint">
+            {detail.v.kind === "网页"
+              ? "网页不会自动生成封面，建议补充封面与缩略图；有配套视频也可在这里上传（最多 3 个）。"
+              : "可补充封面、缩略图；这份文件如果有配套视频，也在这里上传（最多 3 个）。"}
           </p>
           <ContentMetadataForm
             value={detail.v}

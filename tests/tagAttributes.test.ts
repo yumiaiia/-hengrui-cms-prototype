@@ -471,7 +471,7 @@ describe("旧数据迁移", () => {
     expect(converted?.trigger.valueIds).toHaveLength(1);
     expect(
       out.tags.find((t) => t.id === converted!.trigger.valueIds[0])?.name,
-    ).toBe("循证医学");
+    ).toBe("循证与真实世界证据");
     expect(out.rules.length).toBeGreaterThan(0);
   });
   it("不再有任何写死 / 不可编辑的标签", () => {

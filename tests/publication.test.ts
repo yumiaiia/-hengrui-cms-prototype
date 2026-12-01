@@ -110,15 +110,20 @@ describe("批量发布与版本快照", () => {
     expect(s.tags.filter((t) => !t.parentId).map((t) => t.name)).toEqual(
       expect.arrayContaining([
         "内容类型",
-        "内容形式",
         "内容主题",
-        "产品",
         "疾病领域",
+        "研究药物",
         "药物分类",
-        "治疗方案",
+        "患者特征",
+        "治疗方式",
+        "治疗阶段",
+        "部门",
+        "品牌",
         "推广性质",
         "用户可见范围",
+        "目标受众",
         "内容渠道",
+        "内容形式",
       ]),
     );
     for (const dimension of referenceDimensions) {
