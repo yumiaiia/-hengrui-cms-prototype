@@ -1,7 +1,7 @@
 import { captureBindingNames } from "../tagResults";
 import { useTagCheck } from "../components/TagSimilarity";
 import { requireTagCheck } from "../tagSimilarity";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -20,14 +20,6 @@ import {
   validateRuleDraft,
 } from "../ruleImpact";
 import { SyncTagsDialog } from "../components/SyncTagsDialog";
-import {
-  applyTagImport,
-  previewTagImport,
-  readTagWorkbook,
-  writeTagWorkbook,
-  type TagImportPreview,
-} from "../tagTransfer";
-import { download } from "../storage";
 import { useCMS } from "../store";
 import {
   uid,
@@ -885,14 +877,11 @@ export default function Tags() {
   const [editor, setEditor] = useState<Editor>();
   const [error, setError] = useState("");
   const [matching, setMatching] = useState(false);
-  const [transfer, setTransfer] = useState<TagImportPreview>();
-  const [busy, setBusy] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<Rule>();
   /** 层级为两级：默认只看一级，按需展开，避免一屏 70 多行。 */
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   /** 待停用的标签值：先看影响面，再决定。 */
   const [retiring, setRetiring] = useState<Tag>();
-  const fileInput = useRef<HTMLInputElement>(null);
   const activeBatch = state.uploadBatches?.find(
     (b) =>
       b.kind === "tags" && b.items.some((i) => !i.archived && !i.cancelled),
@@ -979,43 +968,9 @@ export default function Tags() {
 
   useEffect(() => {
     setEditor(undefined);
-    setTransfer(undefined);
     setMatching(false);
     setRuleDraft(undefined);
   }, [user?.id]);
-
-  async function exportTags(template = false) {
-    if (template ? !can("taxonomy") : !can("export")) return;
-    setBusy(true);
-    try {
-      download(
-        await writeTagWorkbook(state.tags, state.rules, template),
-        template ? "标签导入模板.xlsx" : "标签库.xlsx",
-      );
-    } catch {
-      toast("Excel 文件生成失败");
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function importTags(file?: File) {
-    if (!file || !can("taxonomy")) return;
-    setBusy(true);
-    try {
-      if (!file.name.endsWith(".xlsx")) throw new Error("请选择 .xlsx 文件");
-      setTransfer(
-        previewTagImport(
-          state,
-          await readTagWorkbook(await file.arrayBuffer()),
-        ),
-      );
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Excel 文件读取失败");
-    } finally {
-      setBusy(false);
-      if (fileInput.current) fileInput.current.value = "";
-    }
-  }
 
   function openDimension(tag?: Tag, kind?: "taxonomy" | "enum") {
     if (!can("taxonomy")) return;
@@ -1312,44 +1267,16 @@ export default function Tags() {
       <PageHeader
         title="标签管理"
         action={
-          <>
-            <Button
-              disabled={!can("taxonomy") || !can("tags")}
-              onClick={() => {
-                if (activeBatch) go(`upload/${activeBatch.id}`);
-                else setMatching(true);
-              }}
-            >
-              批量打标
-            </Button>
-            <Button
-              disabled={!can("taxonomy") || busy}
-              onClick={() => fileInput.current?.click()}
-            >
-              导入
-            </Button>
-            <Button
-              disabled={!can("export") || busy}
-              onClick={() => void exportTags()}
-            >
-              导出
-            </Button>
-            <Button
-              disabled={!can("taxonomy") || busy}
-              onClick={() => void exportTags(true)}
-            >
-              模板
-            </Button>
-          </>
+          <Button
+            disabled={!can("taxonomy") || !can("tags")}
+            onClick={() => {
+              if (activeBatch) go(`upload/${activeBatch.id}`);
+              else setMatching(true);
+            }}
+          >
+            批量打标
+          </Button>
         }
-      />
-      <input
-        ref={fileInput}
-        type="file"
-        accept=".xlsx"
-        hidden
-        aria-label="导入标签文件"
-        onChange={(e) => void importTags(e.target.files?.[0])}
       />
       {activeBatch ? (
         <section className="panel match-result">
@@ -1879,136 +1806,6 @@ export default function Tags() {
                 })()
               : null}
           </ul>
-        </Dialog>
-      ) : null}
-      {transfer ? (
-        <Dialog
-          wide
-          title="标签与规则导入预览"
-          onClose={() => setTransfer(undefined)}
-          footer={
-            <>
-              <Button onClick={() => setTransfer(undefined)}>取消</Button>
-              <Button
-                variant="primary"
-                disabled={
-                  !can("taxonomy") ||
-                  transfer.rows.some(
-                    (r) =>
-                      r.error || (!!r.similar?.length && r.decision !== "keep"),
-                  ) ||
-                  !(transfer.added + transfer.updated)
-                }
-                onClick={() => {
-                  try {
-                    if (
-                      update(
-                        (s) => applyTagImport(s, transfer),
-                        {
-                          action: "导入标签",
-                          object: `新增 ${transfer.added} 个，更新 ${transfer.updated} 个标签`,
-                          category: "标签",
-                          module: "标签管理",
-                        },
-                        "taxonomy",
-                      )
-                    ) {
-                      setTransfer(undefined);
-                      toast("标签已导入");
-                    }
-                  } catch (e) {
-                    toast(e instanceof Error ? e.message : "导入失败");
-                  }
-                }}
-              >
-                确认导入
-              </Button>
-            </>
-          }
-        >
-          <p>
-            新增 {transfer.added} · 更新 {transfer.updated} · 无变化{" "}
-            {transfer.unchanged} · 错误{" "}
-            {transfer.rows.filter((r) => r.error).length} · 影响{" "}
-            {transfer.affected} 个文件
-          </p>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>位置</th>
-                  <th>名称</th>
-                  <th>变更</th>
-                  <th>影响</th>
-                  <th>相似检查 / 处理</th>
-                  <th>错误</th>
-                </tr>
-              </thead>
-              <tbody>
-                {transfer.rows.map((r, i) => (
-                  <tr key={i}>
-                    <td>
-                      {r.sheet} 第 {r.row} 行
-                    </td>
-                    <td>{r.name}</td>
-                    <td>{r.action}</td>
-                    <td>{r.changes || "—"}</td>
-                    <td className="tag-import-choice">
-                      {r.similar?.length ? (
-                        <>
-                          <small>
-                            {r.similar
-                              .map(
-                                (t) =>
-                                  `${t.name}（${transfer.tags.find((p) => p.id === t.parentId)?.name || "维度"}${t.enabled ? "" : " / 停用"}）`,
-                              )
-                              .join("、")}
-                          </small>
-                          <select
-                            aria-label={`${r.name}相似处理`}
-                            value={r.decision || ""}
-                            onChange={(e) =>
-                              setTransfer(
-                                previewTagImport(state, transfer.input, {
-                                  ...transfer.decisions,
-                                  [`${r.sheet}-${r.row}`]: e.target.value as
-                                    | "keep"
-                                    | "skip",
-                                }),
-                              )
-                            }
-                          >
-                            <option value="">请选择</option>
-                            <option value="keep">仍然入库</option>
-                            <option value="skip">跳过该行</option>
-                          </select>
-                        </>
-                      ) : r.decision === "skip" ? (
-                        <Button
-                          onClick={() => {
-                            const decisions = { ...transfer.decisions };
-                            delete decisions[`${r.sheet}-${r.row}`];
-                            setTransfer(
-                              previewTagImport(
-                                state,
-                                transfer.input,
-                                decisions,
-                              ),
-                            );
-                          }}
-                        >
-                          恢复该行
-                        </Button>
-                      ) : (
-                        "无相似命中"
-                      )}
-                    </td>
-                    <td className="error-text">{r.error || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </Dialog>
       ) : null}
       {editor ? (
