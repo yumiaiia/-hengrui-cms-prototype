@@ -53,7 +53,7 @@ describe("按业务模块组织菜单与操作权限", () => {
         s,
         [releaseInput(a)],
         new Date(Date.now() + 86400000).toISOString(),
-        true,
+        "1",
       ),
     ).toThrow("不能提交发布");
     const r = s.roles.at(-1)!;
@@ -64,7 +64,7 @@ describe("按业务模块组织菜单与操作权限", () => {
         s,
         [releaseInput(a)],
         new Date(Date.now() + 86400000).toISOString(),
-        true,
+        "1",
       ),
     ).toHaveLength(1);
   });

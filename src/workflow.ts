@@ -8,6 +8,7 @@ import { fileParsingFailed } from "./fileProcessing";
 import { VISIBILITY_FIELD, type Rule } from "./model";
 import { applyRules } from "./tagResults";
 import { expandIds } from "./hierarchy";
+import { catalogEntries, catalogPath } from "./catalog";
 import {
   current,
   expiryStatus,
@@ -23,6 +24,57 @@ import {
 
 export const paginated = (v: Version) =>
   ["PDF", "PPT", "Word"].includes(v.kind);
+
+const catalogSeedDirectories = [
+  catalogEntries.find(
+    (e) => e.platform === "微信端" && e.category2 === "艾心安",
+  ),
+  catalogEntries.find(
+    (e) =>
+      e.platform === "微信端" &&
+      e.section === "学术资讯" &&
+      e.category2 === "肺癌",
+  ),
+  catalogEntries.find(
+    (e) => e.platform === "企微端" && e.category2 === "艾多",
+  ),
+  catalogEntries.find((e) => e.category2 === "循证速递"),
+].filter((e): e is (typeof catalogEntries)[number] => !!e);
+
+/** 旧版发布记录（三端伪造预览）迁移为下游回传链接结构，并补齐推送字段。 */
+function migratePublications(s: State) {
+  s.publications ||= [];
+  if (s.publications.some((p) => String(p.status) === "草稿"))
+    s.publications = s.publications.filter(
+      (p) => String(p.status) !== "草稿",
+    );
+  for (const p of s.publications) {
+    const a = s.assets.find((a) => a.id === p.assetId);
+    if (!p.cmsCode && a) p.cmsCode = `${a.code}_${p.version}`;
+    const first = p.previews?.[0] as
+      | { generatedAt?: string }
+      | undefined;
+    if (p.previews?.length && first && "generatedAt" in first) {
+      const legacy = p.previews as unknown as {
+        id: string;
+        url: string;
+        port?: string;
+        generatedAt?: string;
+        actualAt?: string;
+      }[];
+      const published = legacy.find((l) => l.actualAt);
+      p.actualAt ||= published?.actualAt;
+      p.actualUrl ||= published?.url;
+      p.previews = legacy.map((l) => ({
+        id: l.id,
+        url: l.url,
+        label: l.port,
+        returnedAt: l.generatedAt || p.updatedAt,
+      }));
+    }
+  }
+}
+
 export function matchesTags(
   bindings: Binding[],
   selected: string[],
@@ -92,8 +144,44 @@ export function publicationProblems(asset: Asset, v: Version) {
     v.tagStatus === "待打标" && "请先完成标签识别",
   ].filter(Boolean) as string[];
 }
+/** 演示数据兜底：每页至少两个可解析的页级标签，清理解析不出的历史绑定。 */
+function enrichPageTags(s: State) {
+  const pool = [
+    { id: refValueId("内容主题", "流行病与预防"), origin: "AI" as const },
+    { id: refValueId("内容主题", "循证与真实世界证据"), origin: "AI" as const },
+    { id: refValueId("内容主题", "治疗"), origin: "AI" as const },
+    { id: refValueId("治疗方式", "免疫联合化疗"), origin: "人工" as const },
+    { id: refValueId("治疗方式", "单药治疗"), origin: "AI" as const },
+    { id: refValueId("内容类型", "疾病科普与患教"), origin: "AI" as const },
+  ].filter((p) => s.tags.some((t) => t.id === p.id));
+  if (!pool.length) return;
+  for (const a of s.assets)
+    for (const v of a.versions) {
+      if (!paginated(v)) continue;
+      v.tags = v.tags.filter(
+        (b) => !b.page || s.tags.some((t) => t.id === b.tagId),
+      );
+      for (let page = 1; page <= v.pages; page++) {
+        const existing = v.tags.filter((b) => b.page === page);
+        for (let k = existing.length; k < 2; k++) {
+          const pick = pool[(page * 2 + k) % pool.length];
+          if (existing.some((b) => b.tagId === pick.id)) continue;
+          v.tags.push({ tagId: pick.id, origin: pick.origin, page });
+        }
+      }
+    }
+  for (const p of s.publications || []) {
+    if (!p.snapshot) continue;
+    const a = s.assets.find((a) => a.id === p.assetId);
+    const v = a?.versions.find((v) => v.number === p.version);
+    if (v && v.tags.filter((b) => b.page).length >
+      p.snapshot.tags.filter((b) => b.page).length)
+      p.snapshot.tags = structuredClone(v.tags);
+  }
+}
+
 export function prepareWorkspace(state: State): State {
-  if (state.workspaceRevision === 10) return state;
+  if (state.workspaceRevision === 13) return state;
   const s = structuredClone(state);
   for (const role of s.roles)
     if (role.menus.includes("library") && !role.menus.includes("publishing"))
@@ -111,6 +199,7 @@ export function prepareWorkspace(state: State): State {
       }
     }
   s.publications ||= [];
+  migratePublications(s);
   const samples: {
     assetId: string;
     status: Publication["status"];
@@ -131,14 +220,25 @@ export function prepareWorkspace(state: State): State {
       planned.setHours(10, 0, 0, 0);
       const id = `publication-demo-${i}`;
       const createdAt = now();
+      const directory = catalogSeedDirectories[i % catalogSeedDirectories.length];
       const record: Publication = {
         id,
         assetId: a.id,
         version: v.number,
+        cmsCode: `${a.code}_${v.number}`,
         title: v.title,
         summary: v.summary,
         cover: v.cover,
+        snapshot: structuredClone(v),
+        submittedBy: s.users[0]?.id,
+        directoryId: directory.id,
+        directoryPath: catalogPath(directory),
+        author: v.author,
+        createBy: s.roles.find((r) => r.id === s.users[0]?.roleId)?.name,
+        approvalCode: v.approval.snapshot?.number,
+        articleType: v.kind === "视频" ? 2 : v.kind === "图片" ? 1 : 3,
         plannedAt: planned.toISOString(),
+        expiredTime: v.approval.snapshot?.expiry || v.expiry,
         createdAt,
         updatedAt: createdAt,
         submittedAt: createdAt,
@@ -149,18 +249,19 @@ export function prepareWorkspace(state: State): State {
       if (sample.status === "发布失败")
         record.error = "下游反馈：封面资源获取失败，请更换封面后重新提交。";
       if (sample.status === "待发布" || sample.status === "已发布")
-        record.previews = ["微网站", "企微端", "微信端"].map((port, j) => ({
-          id: `${id}-${j}`,
-          platform: "瑞医空间",
-          port,
-          url: `${locationOrigin()}/#/publication-preview/${id}?port=${encodeURIComponent(port)}&revision=1`,
-          generatedAt: createdAt,
-          version: v.number,
-          revision: 1,
-          status: sample.status,
-          actualAt:
-            sample.status === "已发布" ? planned.toISOString() : undefined,
-        }));
+        record.previews = Array.from(
+          { length: sample.status === "已发布" ? 2 : 1 },
+          (_, j) => ({
+            id: `${id}-${j}`,
+            label: `${catalogPath(directory).split(" / ")[0]} · 预览 ${j + 1}`,
+            url: `${locationOrigin()}/#/publication-preview/${id}?revision=1`,
+            returnedAt: createdAt,
+          }),
+        );
+      if (sample.status === "已发布") {
+        record.actualAt = planned.toISOString();
+        record.actualUrl = `${locationOrigin()}/#/publication-preview/${id}?published=1&revision=1`;
+      }
       s.publications.push(record);
     }
   upgradeTagModel(s);
@@ -198,7 +299,7 @@ export function prepareWorkspace(state: State): State {
   for (const p of s.publications || []) {
     const a = s.assets.find((a) => a.id === p.assetId);
     const v = a?.versions.find((v) => v.number === p.version);
-    if (v && p.status !== "草稿") p.snapshot ||= structuredClone(v);
+    if (v) p.snapshot ||= structuredClone(v);
     p.thumbnail ||= v?.thumbnail;
     p.submittedBy ||= a?.ownerId;
   }
@@ -230,13 +331,16 @@ export function prepareWorkspace(state: State): State {
           "病例分享与应用讨论\n\n本页为病例分享结构示例。页级标签为病例分享、单药治疗，与前两页分别管理。此为原型演示资料，不构成医学建议。",
         ],
         tags: [
-          { tagId: refValueId("产品", "卡瑞利珠单抗"), origin: "AI" },
+          { tagId: refValueId("研究药物", "卡瑞利珠单抗"), origin: "AI" },
           { tagId: refValueId("疾病领域", "非小细胞肺癌"), origin: "AI" },
           { tagId: refValueId("内容类型", "文献解读"), origin: "AI" },
-          { tagId: refValueId("治疗方案", "免疫联合化疗"), origin: "人工" },
-          { tagId: refValueId("内容主题", "疾病预防"), origin: "AI", page: 1 },
-          { tagId: refValueId("内容主题", "循证医学"), origin: "AI", page: 2 },
+          { tagId: refValueId("治疗方式", "免疫联合化疗"), origin: "人工" },
+          { tagId: refValueId("内容主题", "流行病与预防"), origin: "AI", page: 1 },
+          { tagId: refValueId("内容类型", "疾病科普与患教"), origin: "AI", page: 1 },
+          { tagId: refValueId("内容主题", "循证与真实世界证据"), origin: "AI", page: 2 },
+          { tagId: refValueId("内容类型", "指南共识"), origin: "人工", page: 2 },
           { tagId: refValueId("内容主题", "治疗"), origin: "AI", page: 3 },
+          { tagId: refValueId("治疗方式", "单药治疗"), origin: "AI", page: 3 },
         ],
         pageStates: {
           1: { status: "完成" },
@@ -256,6 +360,14 @@ export function prepareWorkspace(state: State): State {
       };
       applyRules(base, s.tags, s.rules);
       applyRules(latest, s.tags, s.rules);
+      latest.tags = [
+        ...latest.tags.filter((b) => !b.page),
+        { tagId: refValueId("内容主题", "流行病与预防"), origin: "人工", page: 1 },
+        { tagId: refValueId("内容主题", "循证与真实世界证据"), origin: "AI", page: 2 },
+        { tagId: refValueId("治疗方式", "免疫联合化疗"), origin: "AI", page: 2 },
+        { tagId: refValueId("内容主题", "治疗"), origin: "人工", page: 3 },
+        { tagId: refValueId("治疗方式", "单药治疗"), origin: "AI", page: 3 },
+      ];
       const maxCode = Math.max(
         0,
         ...s.assets.map((a) => Number(a.code.replace("CMS-", "")) || 0),
@@ -269,38 +381,45 @@ export function prepareWorkspace(state: State): State {
         lifecycle: "正常",
         updatedAt: now(),
       });
+      const directory = catalogSeedDirectories[1] || catalogSeedDirectories[0];
       const p: Publication = {
         id: "publication-version-example",
         assetId: "demo-page-linkage",
         version: 1,
+        cmsCode: `CMS-${String(maxCode + 1).padStart(5, "0")}_1`,
         title: base.title,
         summary: base.summary,
         cover: base.cover,
         thumbnail: base.thumbnail,
         snapshot: structuredClone(base),
         submittedBy: s.users[0]?.id,
+        directoryId: directory?.id,
+        directoryPath: directory ? catalogPath(directory) : undefined,
+        author: base.author,
+        createBy: s.roles.find((r) => r.id === s.users[0]?.roleId)?.name,
+        approvalCode: base.approval.snapshot?.number,
+        articleType: 3,
         plannedAt: new Date(Date.now() + 86400000 * 3).toISOString(),
+        expiredTime: base.approval.snapshot?.expiry || base.expiry,
         createdAt: now(),
         updatedAt: now(),
         submittedAt: now(),
         status: "待发布",
         revision: 1,
-        previews: [],
+        previews: [
+          {
+            id: "publication-version-example-0",
+            label: `${directory ? catalogPath(directory).split(" / ")[0] : "微信端"} · 预览 1`,
+            url: `${locationOrigin()}/#/publication-preview/publication-version-example?revision=1`,
+            returnedAt: now(),
+          },
+        ],
       };
-      p.previews = ["微网站", "企微端", "微信端"].map((port, i) => ({
-        id: `${p.id}-${i}`,
-        platform: "瑞医空间",
-        port,
-        url: `${locationOrigin()}/#/publication-preview/${p.id}?port=${encodeURIComponent(port)}&revision=1`,
-        generatedAt: now(),
-        version: 1,
-        revision: 1,
-        status: "待发布",
-      }));
       s.publications!.unshift(p);
     }
   }
-  s.workspaceRevision = 10;
+  enrichPageTags(s);
+  s.workspaceRevision = 13;
   return s;
 }
 

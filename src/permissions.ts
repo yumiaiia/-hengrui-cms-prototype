@@ -74,7 +74,7 @@ export const permissionModules: PermissionModule[] = [
       {
         key: "publish",
         label: "创建与提交发布（二期功能）",
-        description: "选择内容、编辑发布草稿、提交发布；不包含内容和审批编辑",
+        description: "选择内容、排期与目录，提交发布；不包含内容和审批编辑",
       },
     ],
   },

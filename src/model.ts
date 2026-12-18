@@ -132,11 +132,18 @@ export interface Version {
     }
   >;
 }
-export type PublicationStatus = "草稿" | "待发布" | "已发布" | "发布失败";
+export type PublicationStatus = "待发布" | "已发布" | "发布失败";
+export interface PublicationLink {
+  id: string;
+  url: string;
+  label?: string;
+  returnedAt: string;
+}
 export interface Publication {
   id: string;
   assetId: string;
   version: number;
+  cmsCode: string;
   title: string;
   summary: string;
   cover?: string;
@@ -144,24 +151,24 @@ export interface Publication {
   snapshot?: Version;
   submittedBy?: string;
   replacesId?: string;
+  directoryId?: string;
+  directoryPath?: string;
+  author?: string;
+  createBy?: string;
+  approvalCode?: string;
+  articleType?: number;
   plannedAt: string;
+  expiredTime?: string;
   createdAt: string;
   updatedAt: string;
   submittedAt?: string;
   status: PublicationStatus;
   error?: string;
   revision: number;
-  previews: {
-    id: string;
-    platform: string;
-    port: string;
-    url: string;
-    generatedAt: string;
-    version: number;
-    revision: number;
-    status: PublicationStatus;
-    actualAt?: string;
-  }[];
+  /** 下游平台回传的预览链接，发布前或发布后都可能回传，数量不定。 */
+  previews: PublicationLink[];
+  actualAt?: string;
+  actualUrl?: string;
 }
 export interface Asset {
   id: string;

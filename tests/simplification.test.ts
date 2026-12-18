@@ -74,7 +74,6 @@ describe("精简数据迁移", () => {
     };
     s.roles.push(custom);
     s.publications![0].status = "状态待确认" as PublicationStatus;
-    s.publications![0].previews[0].status = "下游处理中" as PublicationStatus;
     const beforeAssets = structuredClone(s.assets),
       beforeUsers = s.users.map((u) => u.id);
     current(s.assets.find((a) => a.id === s.articles[0].assetId)!).sourceUrl =
@@ -90,13 +89,12 @@ describe("精简数据迁移", () => {
     expect(next.roles).toContainEqual(custom);
     expect(next.publications![0].status).toBe("待发布");
     expect(next.publications![0].error).toBeTruthy();
-    expect(next.publications![0].previews[0].status).toBe("待发布");
     expect(next.articles[0].sourceUrl).toBe(
       "https://mp.weixin.qq.com/s/known-source",
     );
     expect(prepareSimplification(next)).toBe(next);
   });
-  it("四态映射覆盖旧发布状态", () => {
+  it("三态映射覆盖旧发布状态", () => {
     expect(
       [
         "草稿",
@@ -108,7 +106,7 @@ describe("精简数据迁移", () => {
         "状态待确认",
       ].map(normalizePublicationStatus),
     ).toEqual([
-      "草稿",
+      "待发布",
       "待发布",
       "待发布",
       "待发布",

@@ -25,7 +25,7 @@ describe("批量发布与版本快照", () => {
       s,
       [releaseInput(a), releaseInput(b)],
       future(),
-      true,
+      "1",
     );
     expect(new Set(ids).size).toBe(2);
     expect(s.publications?.find((p) => p.id === ids[0])?.thumbnail).toBe(
@@ -42,13 +42,30 @@ describe("批量发布与版本快照", () => {
       releaseInput(a),
       { ...releaseInput(b), cover: "", thumbnail: "" },
     ];
-    expect(() => saveReleaseBatch(s, inputs, future(), true)).toThrow(
-      "选择默认图片",
+    expect(() => saveReleaseBatch(s, inputs, future(), "1")).toThrow(
+      "内容库补充",
     );
     expect(s.publications).toHaveLength(count);
     inputs[1].cover = "/samples/cover-1.svg";
     inputs[1].thumbnail = inputs[1].cover;
-    expect(saveReleaseBatch(s, inputs, future(), true)).toHaveLength(2);
+    expect(saveReleaseBatch(s, inputs, future(), "1")).toHaveLength(2);
+  });
+  it("同一版本可多次提交发布，未选目录整批拦截", () => {
+    const { s, a } = workspace();
+    const first = saveReleaseBatch(s, [releaseInput(a)], future(), "1")[0];
+    const second = saveReleaseBatch(s, [releaseInput(a)], future(), "2")[0];
+    expect(second).not.toBe(first);
+    expect(
+      s.publications!.filter(
+        (p) => p.assetId === a.id && p.version === current(a).number,
+      ),
+    ).toHaveLength(2);
+    expect(
+      s.publications!.find((p) => p.id === first)?.directoryPath,
+    ).toBeTruthy();
+    expect(() =>
+      saveReleaseBatch(s, [releaseInput(a)], future(), ""),
+    ).toThrow("发布目录");
   });
   it("内容更新不改变历史发布快照、预览与状态，新发布另建记录", () => {
     const { s, a } = workspace();
@@ -60,8 +77,7 @@ describe("批量发布与版本快照", () => {
       s,
       [releaseInput(a)],
       future(),
-      true,
-      undefined,
+      "1",
       old.id,
     )[0];
     current(a).content[0] = "再次修改正文";
@@ -71,39 +87,15 @@ describe("批量发布与版本快照", () => {
       s.publications!.find((p) => p.id === id)?.snapshot?.content[0],
     ).not.toBe("再次修改正文");
     expect(s.publications!.find((p) => p.id === id)?.replacesId).toBe(old.id);
-    expect(publicationVersionNotice(old, a.current)).toContain("另建发布记录");
+    expect(publicationVersionNotice(old, a.current)).toContain("最新版本");
   });
-  it("禁止覆盖已提交记录，陈旧选择必须重新核对", () => {
+  it("陈旧选择必须重新核对", () => {
     const { s, a } = workspace();
-    expect(() =>
-      saveReleaseBatch(
-        s,
-        [releaseInput(a)],
-        future(),
-        true,
-        "publication-version-example",
-      ),
-    ).toThrow("仅可编辑");
     const input = releaseInput(a);
     a.current = 1;
-    expect(() => saveReleaseBatch(s, [input], future(), true)).toThrow(
+    expect(() => saveReleaseBatch(s, [input], future(), "1")).toThrow(
       "已有新版本",
     );
-  });
-  it("草稿可补全，提交后锁定快照", () => {
-    const { s, a } = workspace();
-    const id = saveReleaseBatch(
-      s,
-      [{ ...releaseInput(a), cover: "" }],
-      "",
-      false,
-    )[0];
-    const p = s.publications!.find((p) => p.id === id)!;
-    expect(p.snapshot).toBeUndefined();
-    expect(p.status).toBe("草稿");
-    saveReleaseBatch(s, [releaseInput(a)], future(), true, id);
-    expect(p.status).toBe("待发布");
-    expect(p.snapshot?.number).toBe(2);
   });
   it("CSV 维度与字段已导入，联动示例每页标签不同", () => {
     const { s, a } = workspace();

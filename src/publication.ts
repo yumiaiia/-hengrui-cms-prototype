@@ -8,6 +8,7 @@ import {
   type State,
 } from "./model";
 import { publicationProblems } from "./workflow";
+import { catalogPathById } from "./catalog";
 export interface ReleaseInput {
   assetId: string;
   version: number;
@@ -15,6 +16,8 @@ export interface ReleaseInput {
   summary: string;
   cover: string;
   thumbnail: string;
+  /** 留空表示跟随本批次共享目录。 */
+  directoryId?: string;
 }
 export function releaseInput(asset: State["assets"][number]): ReleaseInput {
   const v = current(asset);
@@ -25,24 +28,97 @@ export function releaseInput(asset: State["assets"][number]): ReleaseInput {
     summary: v.summary,
     cover: v.cover || v.thumbnail || "",
     thumbnail: v.thumbnail || v.cover || "",
+    directoryId: "",
   };
+}
+export function cmsCode(assetId: string, version: number, state: State) {
+  const asset = state.assets.find((a) => a.id === assetId);
+  return asset ? `${asset.code}_${version}` : "";
+}
+/** 演示口径：1 图片 / 2 视频 / 3 图文文章，真实 article_type 待联调对齐。 */
+export function articleType(kind: string) {
+  if (kind === "图片") return 1;
+  if (kind === "视频") return 2;
+  return 3;
+}
+export interface ReleasePayload {
+  cms_code: string;
+  article_type: number;
+  version: number;
+  content_title: string;
+  create_by: string;
+  author: string;
+  approval_code: string;
+  tags: string[];
+  publish_time: string;
+  expired_time: string;
+  directory: string;
+  content_text: string;
+  external_url: string | null;
+  attachments: string[];
+}
+export function releasePayload(
+  input: ReleaseInput,
+  state: State,
+  plannedAt: string,
+  directoryId: string,
+): ReleasePayload {
+  const asset = state.assets.find((a) => a.id === input.assetId)!;
+  const v =
+    asset.versions.find((v) => v.number === input.version) || current(asset);
+  const directory = catalogPathById(directoryId);
+  return {
+    cms_code: cmsCode(input.assetId, input.version, state),
+    article_type: articleType(v.kind),
+    version: input.version,
+    content_title: input.title,
+    create_by: assetOwnerDepartment(state, asset.ownerId),
+    author: v.author || "",
+    approval_code: v.approval.snapshot?.number || "",
+    tags: v.tags
+      .filter((b) => !b.page)
+      .flatMap((b) => {
+        const name = state.tags.find((t) => t.id === b.tagId)?.name;
+        return name ? [name] : [];
+      }),
+    publish_time: plannedAt,
+    expired_time: v.approval.snapshot?.expiry || v.expiry || "",
+    directory,
+    content_text: v.content.join("\n"),
+    external_url: v.sourceUrl || null,
+    attachments: [input.cover, input.thumbnail].filter(Boolean),
+  };
+}
+export function assetOwnerDepartment(state: State, ownerId: string) {
+  const user = state.users.find((u) => u.id === ownerId);
+  const role = state.roles.find((r) => r.id === user?.roleId);
+  return role?.name || user?.name || "";
 }
 export function publicationVersionNotice(
   p: Publication,
   currentVersion: number,
 ) {
   if (p.version === currentVersion) return "";
-  return p.status === "草稿"
-    ? `内容已更新至 V${currentVersion}.0，请同步后核对发布信息。`
-    : `本记录对应 V${p.version}.0，当前内容为 V${currentVersion}.0。原发布状态与预览保留；如需发布新版本，请另建发布记录。`;
+  return `本记录发布的是 V${p.version}.0 快照；内容当前为 V${currentVersion}.0，再次发布将使用最新版本。`;
+}
+/** 同一内容同一版本发往同一目录（发布对象）的第几次提交。 */
+export function publicationAttempt(p: Publication, state: State) {
+  const peers = (state.publications || [])
+    .filter(
+      (o) =>
+        o.assetId === p.assetId &&
+        o.version === p.version &&
+        (o.directoryId || "") === (p.directoryId || ""),
+    )
+    .sort((a, b) => (a.submittedAt || a.createdAt).localeCompare(b.submittedAt || b.createdAt));
+  return peers.findIndex((o) => o.id === p.id) + 1;
 }
 // Validate the whole selection before writing any record: no partial batch submission.
 export function saveReleaseBatch(
   state: State,
   inputs: ReleaseInput[],
   plannedAt: string,
-  submit: boolean,
-  draftId?: string,
+  sharedDirectoryId: string,
   replacesId?: string,
 ) {
   const actor = state.users.find((u) => u.id === state.userId);
@@ -51,21 +127,15 @@ export function saveReleaseBatch(
   const allowed = visibleFor(state, actor, role);
   if (!inputs.length) throw new Error("请至少选择一份内容。");
   if (new Set(inputs.map((i) => i.assetId)).size !== inputs.length)
-    throw new Error("不能重复选择同一份内容。");
-  const old = state.publications?.find((p) => p.id === draftId);
-  if (
-    draftId &&
-    (!old ||
-      old.status !== "草稿" ||
-      !allowed.some((a) => a.id === old.assetId))
-  )
-    throw new Error("仅可编辑当前可访问的草稿；已提交记录需另建发布。");
-  if (draftId && (inputs.length !== 1 || inputs[0].assetId !== old?.assetId))
-    throw new Error("草稿只能编辑原关联内容。");
-  if (plannedAt && Number.isNaN(Date.parse(plannedAt)))
+    throw new Error("不能在同一次提交中重复选择同一份内容。");
+  if (!plannedAt || Number.isNaN(Date.parse(plannedAt)))
     throw new Error("请填写有效的拟发布时间。");
-  if (submit && (!plannedAt || Date.parse(plannedAt) <= Date.now()))
+  if (Date.parse(plannedAt) <= Date.now())
     throw new Error("请选择未来的拟发布时间（北京时间）。");
+  const directoryIdPer = (input: ReleaseInput) =>
+    input.directoryId || sharedDirectoryId;
+  if (inputs.some((i) => !directoryIdPer(i)))
+    throw new Error("请为每份内容选择发布目录。");
   const checked = inputs.map((input) => {
     const a = allowed.find((a) => a.id === input.assetId);
     if (!a || a.lifecycle !== "正常")
@@ -74,45 +144,56 @@ export function saveReleaseBatch(
     if (v.number !== input.version)
       throw new Error(`《${input.title}》已有新版本，请重新选择并核对。`);
     if (!input.title.trim()) throw new Error(`《${v.title}》缺少发布标题。`);
-    if (submit) {
-      const problems = publicationProblems(a, v);
-      if (!input.cover) problems.push("请上传封面或选择默认图片");
-      if (!input.thumbnail) problems.push("请上传缩略图或使用封面");
-      const expiry = v.approval.snapshot?.expiry || v.expiry;
-      const plannedDay = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Shanghai",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date(plannedAt));
-      if (expiry && plannedDay > expiry)
-        problems.push("拟发布时间超过内容有效期");
-      if (problems.length)
-        throw new Error(`《${input.title}》：${problems.join("；")}`);
-    }
+    const problems = publicationProblems(a, v);
+    if (!input.cover) problems.push("内容缺少封面，请先在内容库补充");
+    if (!input.thumbnail) problems.push("内容缺少缩略图，请先在内容库补充");
+    const expiry = v.approval.snapshot?.expiry || v.expiry;
+    const plannedDay = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(plannedAt));
+    if (expiry && plannedDay > expiry)
+      problems.push("拟发布时间超过内容有效期");
+    if (problems.length)
+      throw new Error(`《${input.title}》：${problems.join("；")}`);
     return { input, v };
   });
-  const records: Publication[] = checked.map(({ input, v }) => ({
-    id: old?.id || uid("publication"),
-    assetId: input.assetId,
-    version: input.version,
-    title: input.title.trim(),
-    summary: input.summary,
-    cover: input.cover,
-    thumbnail: input.thumbnail,
-    snapshot: submit ? structuredClone(v) : undefined,
-    submittedBy: actor!.id,
-    plannedAt,
-    status: submit ? "待发布" : "草稿",
-    submittedAt: submit ? now() : undefined,
-    createdAt: old?.createdAt || now(),
-    updatedAt: now(),
-    revision: (old?.revision || 0) + 1,
-    replacesId,
-    previews: [],
-  }));
+  const records: Publication[] = checked.map(({ input, v }) => {
+    const directoryId = directoryIdPer(input);
+    return {
+      id: uid("publication"),
+      assetId: input.assetId,
+      version: input.version,
+      cmsCode: cmsCode(input.assetId, input.version, state),
+      title: input.title.trim(),
+      summary: input.summary,
+      cover: input.cover,
+      thumbnail: input.thumbnail,
+      snapshot: structuredClone(v),
+      submittedBy: actor!.id,
+      directoryId,
+      directoryPath: catalogPathById(directoryId) || undefined,
+      author: v.author,
+      createBy: assetOwnerDepartment(
+        state,
+        state.assets.find((a) => a.id === input.assetId)!.ownerId,
+      ),
+      approvalCode: v.approval.snapshot?.number,
+      articleType: articleType(v.kind),
+      plannedAt,
+      expiredTime: v.approval.snapshot?.expiry || v.expiry,
+      status: "待发布",
+      submittedAt: now(),
+      createdAt: now(),
+      updatedAt: now(),
+      revision: 1,
+      replacesId,
+      previews: [],
+    };
+  });
   state.publications ||= [];
-  if (old) Object.assign(old, records[0]);
-  else state.publications.unshift(...records);
+  state.publications.unshift(...records);
   return records.map((p) => p.id);
 }

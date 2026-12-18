@@ -139,7 +139,11 @@ export function makeDemoVersion(i: number): Version {
       { tagId: i >= 8 ? "t4" : "t3", origin: "AI" },
       { tagId: "t5", origin: i === 1 ? "人工" : "AI" },
       { tagId: "t7", origin: "AI", page: 1 },
+      { tagId: "t11", origin: "AI", page: 1 },
       { tagId: "t8", origin: "AI", page: 2 },
+      { tagId: "t6", origin: "人工", page: 2 },
+      { tagId: "t9", origin: "AI", page: 3 },
+      { tagId: "t10", origin: "AI", page: 3 },
     ],
     approval:
       i >= 8
