@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { referenceDimensions } from "../src/referenceTags";
 import { seedState } from "../src/seed";
-import { current, type State } from "../src/model";
+import { current } from "../src/model";
 import { prepareWorkspace } from "../src/workflow";
 import {
+  comparePublicationOrder,
+  publicationDirectories,
   releaseInput,
   saveReleaseBatch,
   publicationVersionNotice,
@@ -19,15 +21,23 @@ function workspace() {
   return { s, a, b };
 }
 describe("批量发布与版本快照", () => {
-  it("每份内容生成独立记录，带入不同的封面与缩略图", () => {
+  it("每份内容只生成一条记录，保留全部所选目录及问卷选项", () => {
     const { s, a, b } = workspace();
     const ids = saveReleaseBatch(
       s,
-      [releaseInput(a), releaseInput(b)],
+      [releaseInput(a), { ...releaseInput(b), directoryIds: ["3"], needsQuestionnaire: true }],
       future(),
-      "1",
+      ["1", "2"],
     );
     expect(new Set(ids).size).toBe(2);
+    expect(s.publications!.slice(0, 2).map((p) => [
+      p.assetId,
+      publicationDirectories(p).map((d) => d.id),
+      p.needsQuestionnaire,
+    ])).toEqual([
+      [a.id, ["1", "2"], false],
+      [b.id, ["3"], true],
+    ]);
     expect(s.publications?.find((p) => p.id === ids[0])?.thumbnail).toBe(
       current(a).thumbnail,
     );
@@ -42,18 +52,18 @@ describe("批量发布与版本快照", () => {
       releaseInput(a),
       { ...releaseInput(b), cover: "", thumbnail: "" },
     ];
-    expect(() => saveReleaseBatch(s, inputs, future(), "1")).toThrow(
+    expect(() => saveReleaseBatch(s, inputs, future(), ["1"])).toThrow(
       "内容库补充",
     );
     expect(s.publications).toHaveLength(count);
     inputs[1].cover = "/samples/cover-1.svg";
     inputs[1].thumbnail = inputs[1].cover;
-    expect(saveReleaseBatch(s, inputs, future(), "1")).toHaveLength(2);
+    expect(saveReleaseBatch(s, inputs, future(), ["1"])).toHaveLength(2);
   });
   it("同一版本可多次提交发布，未选目录整批拦截", () => {
     const { s, a } = workspace();
-    const first = saveReleaseBatch(s, [releaseInput(a)], future(), "1")[0];
-    const second = saveReleaseBatch(s, [releaseInput(a)], future(), "2")[0];
+    const first = saveReleaseBatch(s, [releaseInput(a)], future(), ["1"])[0];
+    const second = saveReleaseBatch(s, [releaseInput(a)], future(), ["2"])[0];
     expect(second).not.toBe(first);
     expect(
       s.publications!.filter(
@@ -61,10 +71,10 @@ describe("批量发布与版本快照", () => {
       ),
     ).toHaveLength(2);
     expect(
-      s.publications!.find((p) => p.id === first)?.directoryPath,
+      publicationDirectories(s.publications!.find((p) => p.id === first)!)[0].path,
     ).toBeTruthy();
     expect(() =>
-      saveReleaseBatch(s, [releaseInput(a)], future(), ""),
+      saveReleaseBatch(s, [releaseInput(a)], future(), []),
     ).toThrow("发布目录");
   });
   it("内容更新不改变历史发布快照、预览与状态，新发布另建记录", () => {
@@ -77,7 +87,7 @@ describe("批量发布与版本快照", () => {
       s,
       [releaseInput(a)],
       future(),
-      "1",
+      ["1"],
       old.id,
     )[0];
     current(a).content[0] = "再次修改正文";
@@ -89,11 +99,33 @@ describe("批量发布与版本快照", () => {
     expect(s.publications!.find((p) => p.id === id)?.replacesId).toBe(old.id);
     expect(publicationVersionNotice(old, a.current)).toContain("最新版本");
   });
+  it("全部按提交时间倒序，待发布优先显示最近的拟发布时间", () => {
+    const { s } = workspace();
+    const template = s.publications![0];
+    const older = {
+      ...template,
+      submittedAt: undefined,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-03T00:00:00Z",
+      plannedAt: "2026-02-01T00:00:00Z",
+    };
+    const newer = {
+      ...template,
+      submittedAt: "2026-01-02T00:00:00Z",
+      updatedAt: "2026-01-02T00:00:00Z",
+      plannedAt: "2026-02-02T00:00:00Z",
+    };
+    const unscheduled = { ...newer, plannedAt: "" };
+    expect([older, newer].sort((a, b) => comparePublicationOrder(a, b, false)))
+      .toEqual([newer, older]);
+    expect([unscheduled, newer, older].sort((a, b) => comparePublicationOrder(a, b, true)))
+      .toEqual([older, newer, unscheduled]);
+  });
   it("陈旧选择必须重新核对", () => {
     const { s, a } = workspace();
     const input = releaseInput(a);
     a.current = 1;
-    expect(() => saveReleaseBatch(s, [input], future(), "1")).toThrow(
+    expect(() => saveReleaseBatch(s, [input], future(), ["1"])).toThrow(
       "已有新版本",
     );
   });

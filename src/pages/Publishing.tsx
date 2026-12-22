@@ -3,7 +3,7 @@ import {
   publicationStatuses,
 } from "../simplification";
 import { originClass } from "../tagResults";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowLeft,
@@ -14,7 +14,7 @@ import {
   Copy,
   ExternalLink,
   FolderTree,
-  Image as ImageIcon,
+  ChevronDown,
   Link as LinkIcon,
   Plus,
   Send,
@@ -37,11 +37,13 @@ import {
   cmsCode,
   releaseInput,
   saveReleaseBatch,
+  comparePublicationOrder,
   publicationAttempt,
+  publicationDirectories,
   publicationVersionNotice,
   type ReleaseInput,
 } from "../publication";
-import { catalogPathById, findCatalogEntry } from "../catalog";
+import { catalogPathById } from "../catalog";
 import { DirectoryPicker } from "../components/DirectoryPicker";
 import {
   AssetImage,
@@ -95,10 +97,10 @@ function nextMondayAt(time: string) {
 function itemPending(
   input: ReleaseInput,
   asset: { current: number } | undefined,
-  sharedDirId: string,
+  sharedDirectoryIds: string[],
 ) {
   const pending: string[] = [];
-  if (!(input.directoryId || sharedDirId)) pending.push("目录");
+  if (!(input.directoryIds ?? sharedDirectoryIds).length) pending.push("目录");
   if (!input.cover) pending.push("封面");
   if (!input.thumbnail) pending.push("缩略图");
   if (asset && asset.current !== input.version) pending.push("新版本");
@@ -140,6 +142,8 @@ export default function Publishing({
       ? [params.get("asset")!]
       : []);
   const [search, setSearch] = useState("");
+  const [directoryFilter, setDirectoryFilter] = useState("");
+  const [directoryFilterOpen, setDirectoryFilterOpen] = useState(false);
   const [status, setStatus] = useState(
     !embedded && params.get("status")
       ? normalizePublicationStatus(params.get("status")!)
@@ -158,7 +162,7 @@ export default function Publishing({
       return a ? [releaseInput(a)] : [];
     }),
   );
-  const [sharedDir, setSharedDir] = useState("");
+  const [sharedDirectoryIds, setSharedDirectoryIds] = useState<string[]>([]);
   const [dirTarget, setDirTarget] = useState("");
   const [activeId, setActiveId] = useState(startingIds[0] || "");
   const [replacesId, setReplacesId] = useState("");
@@ -185,8 +189,13 @@ export default function Publishing({
       (p) => p.id === selected && assets.some((a) => a.id === p.assetId),
     );
   const detailAsset = assets.find((a) => a.id === detail?.assetId);
+  const cancelAction = detail?.status === "待发布" ? "取消排期" : detail?.status === "已发布" ? "取消发布" : null;
+  const detailCancelled = detail?.status === "已取消排期" || detail?.status === "已取消发布";
   const snapshotRecord = publications.find((p) => p.id === snapshotId);
   const active = inputs.find((i) => i.assetId === activeId) || inputs[0];
+  const detailDirectories = detail ? publicationDirectories(detail) : [];
+  const activeTags = assets.find((a) => a.id === active?.assetId)
+    ?.versions.find((v) => v.number === active?.version)?.tags || [];
   const eligible = assets.filter((a) => {
     const v = current(a);
     return (
@@ -213,26 +222,15 @@ export default function Publishing({
         ))
     );
   });
-  const rows = publications
-    .filter(
-      (p) =>
-        (!status || p.status === status) &&
-        [
-          p.title,
-          p.cmsCode,
-          assets.find((a) => a.id === p.assetId)?.code,
-          p.directoryPath || "",
-          state.users.find((u) => u.id === p.submittedBy)?.name,
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(search.trim().toLowerCase()),
-    )
-    .sort((a, b) => {
-      const av = a.plannedAt || "9999";
-      const bv = b.plannedAt || "9999";
-      return av.localeCompare(bv);
-    });
+  const keyword = search.trim().toLowerCase();
+  const matches = publications.filter((p) =>
+    (!keyword || [p.title, p.cmsCode, assets.find((a) => a.id === p.assetId)?.code]
+      .some((value) => value?.toLowerCase().includes(keyword))) &&
+    (!directoryFilter || publicationDirectories(p).some(({ path }) => path === directoryFilter)),
+  );
+  const rows = matches
+    .filter((p) => !status || p.status === status)
+    .sort((a, b) => comparePublicationOrder(a, b, status === "待发布"));
   const [page, setPage] = useState(1);
   const pagedRows = rows.slice((page - 1) * 8, page * 8);
   const counts = ["全部", ...publicationStatuses];
@@ -244,10 +242,10 @@ export default function Publishing({
     const a = record ? assets.find((a) => a.id === record.assetId) : undefined;
     setReplacesId(record ? record.id : "");
     // 再次发布始终带入该内容的最新版本。
-    setInputs(record && a ? [releaseInput(a)] : []);
+    setInputs(record && a ? [{ ...releaseInput(a), needsQuestionnaire: record.needsQuestionnaire ?? false }] : []);
     setActiveId(a?.id || "");
     setStep(a ? 2 : 1);
-    setSharedDir(record?.directoryId || "");
+    setSharedDirectoryIds(record ? publicationDirectories(record).flatMap(({ id }) => id ? [id] : []) : []);
     setPlanned("");
     setError("");
     setEditing(true);
@@ -286,7 +284,7 @@ export default function Publishing({
             s,
             inputs,
             date,
-            sharedDir,
+            sharedDirectoryIds,
             replacesId || undefined,
           );
         },
@@ -300,9 +298,28 @@ export default function Publishing({
       if (!ok) return;
       setEditing(false);
       setSelected(ids[0]);
-      toast(`已提交 ${ids.length} 份内容，各自生成发布记录。`);
+      setPage(1);
+      toast(`已提交 ${ids.length} 份内容，等待排期发布。`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "提交失败，请重试。");
+    }
+  }
+  function cancelRelease() {
+    if (!detail || !cancelAction) return;
+    const scope = detailDirectories.length > 1 ? `（全部 ${detailDirectories.length} 个目录）` : "";
+    if (!window.confirm(`确定${cancelAction}${scope}？`)) return;
+    const ok = update(
+      (s) => {
+        const p = s.publications!.find((p) => p.id === detail.id)!;
+        p.status = cancelAction === "取消排期" ? "已取消排期" : "已取消发布";
+        p.updatedAt = now();
+      },
+      { action: cancelAction, object: `${detail.title}${scope}` },
+      "publish",
+    );
+    if (ok) {
+      setPage(1);
+      toast(`已${cancelAction}。`);
     }
   }
   function feedback(kind: "preview" | "preview3" | "published" | "failed") {
@@ -313,14 +330,12 @@ export default function Publishing({
       p.error = undefined;
       if (kind === "preview" || kind === "preview3") {
         const count = kind === "preview3" ? 3 : 1;
-        const platform =
-          findCatalogEntry(p.directoryId)?.platform || "下游平台";
         for (let i = 0; i < count; i++)
           p.previews = [
             ...p.previews,
             {
               id: uid("preview"),
-              label: `${platform} · 预览 ${p.previews.length + 1}`,
+              label: `预览 ${p.previews.length + 1}`,
               url: `${location.origin}/#/publication-preview/${p.id}?revision=${p.revision}`,
               returnedAt: now(),
             },
@@ -344,9 +359,8 @@ export default function Publishing({
           {counts.map((s) => (
             <button
               key={s}
-              className={
-                status === s || (!status && s === "全部") ? "active" : ""
-              }
+              className={(status || "全部") === s ? "active" : ""}
+              aria-pressed={(status || "全部") === s}
               onClick={() => {
                 setStatus(s === "全部" ? "" : s);
                 setPage(1);
@@ -355,20 +369,45 @@ export default function Publishing({
               {s}
               <span>
                 {s === "全部"
-                  ? publications.length
-                  : publications.filter((p) => p.status === s).length}
+                  ? matches.length
+                  : matches.filter((p) => p.status === s).length}
               </span>
             </button>
           ))}
         </div>
-        <SearchBox
-          value={search}
-          onChange={(v) => {
-            setSearch(v);
-            setPage(1);
-          }}
-          placeholder="搜索发布标题、CMS 编号、目录或发布人"
-        />
+        <div className="publish-list-tools">
+          <SearchBox
+            value={search}
+            onChange={(value) => {
+              setSearch(value);
+              setPage(1);
+            }}
+            placeholder="搜索发布标题或 CMS 编号"
+          />
+          <div className="pub-directory-filter">
+            <Button
+              aria-haspopup="dialog"
+              icon={<FolderTree size={15} />}
+              title={directoryFilter || undefined}
+              onClick={() => setDirectoryFilterOpen(true)}
+            >
+              <span>{directoryFilter ? `发布目录：${directoryFilter.split(" / ").at(-1)}` : "筛选发布目录"}</span>
+              <ChevronDown size={14} />
+            </Button>
+            {directoryFilter ? (
+              <button
+                className="icon-btn"
+                aria-label="清除目录筛选"
+                onClick={() => {
+                  setDirectoryFilter("");
+                  setPage(1);
+                }}
+              >
+                <X size={15} />
+              </button>
+            ) : null}
+          </div>
+        </div>
       </div>
       {rows.length ? (
         <div className="table-wrap">
@@ -379,6 +418,7 @@ export default function Publishing({
                 <th>发布目录</th>
                 <th>状态</th>
                 <th>发布时间</th>
+                <th>最近更新</th>
                 <th>链接</th>
                 <th>操作</th>
               </tr>
@@ -387,6 +427,7 @@ export default function Publishing({
               {pagedRows.map((p) => {
                 const a = assets.find((a) => a.id === p.assetId)!;
                 const attempt = publicationAttempt(p, state);
+                const directories = publicationDirectories(p);
                 const chips = tagChips(
                   a.versions.find((v) => v.number === p.version)?.tags || [],
                   state,
@@ -434,25 +475,7 @@ export default function Publishing({
                       ) : null}
                     </td>
                     <td className="pub-directory-cell">
-                      {(() => {
-                        const entry = findCatalogEntry(p.directoryId);
-                        const segments = (p.directoryPath || "").split(" / ");
-                        return p.directoryPath ? (
-                          <span
-                            className="pub-directory-brief"
-                            title={p.directoryPath}
-                          >
-                            <small className="pub-platform">
-                              {entry?.platform || segments[0]}
-                            </small>
-                            <span>
-                              {segments.slice(-2).join(" / ")}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="muted">—</span>
-                        );
-                      })()}
+                      <PublicationDirectoryDisclosure directories={directories} layout="compact" />
                     </td>
                     <td>
                       <Badge>{p.status}</Badge>
@@ -480,6 +503,11 @@ export default function Publishing({
                         <b>{p.actualAt ? dateLabel(p.actualAt) : "待回传"}</b>
                       </span>
                     </td>
+                    <td>
+                      <time className="pub-time-row" dateTime={p.updatedAt}>
+                        {dateLabel(p.updatedAt)}
+                      </time>
+                    </td>
                     <td className="pub-links-cell">
                       {p.previews.length ? (
                         <button
@@ -491,7 +519,7 @@ export default function Publishing({
                       ) : (
                         <small className="muted">预览待回传</small>
                       )}
-                      {p.actualUrl ? (
+                      {p.status === "已发布" && p.actualUrl ? (
                         <a
                           className="text-link"
                           href={p.actualUrl}
@@ -513,11 +541,23 @@ export default function Publishing({
             </tbody>
           </table>
         </div>
+      ) : keyword || directoryFilter ? (
+        <Empty
+          title="没有匹配的发布记录"
+          description="试试其他关键词或目录。"
+          action={<Button onClick={() => {
+            setSearch("");
+            setDirectoryFilter("");
+            setPage(1);
+          }}>清除筛选</Button>}
+        />
+      ) : status && publications.length ? (
+        <Empty title="当前状态下暂无记录" />
       ) : (
         <Empty
           title="暂无发布记录"
           description="选择内容与发布目录，填写排期后提交发布。"
-          action={<Button onClick={() => start()}>新建发布</Button>}
+          action={<Button disabled={!can("publish")} onClick={() => start()}>新建发布</Button>}
         />
       )}
       {rows.length > 8 ? (
@@ -567,9 +607,14 @@ export default function Publishing({
                 查看发布快照
               </Button>
               {can("publish") ? (
-                <Button variant="primary" onClick={() => start(detail)}>
-                  再次发布
-                </Button>
+                <>
+                  {cancelAction ? (
+                    <Button variant="danger" onClick={cancelRelease}>{cancelAction}</Button>
+                  ) : null}
+                  <Button variant="primary" onClick={() => start(detail)}>
+                    再次发布
+                  </Button>
+                </>
               ) : null}
             </>
           }
@@ -601,6 +646,30 @@ export default function Publishing({
               </button>
             </p>
           ) : null}
+          <dl className="pub-key-info">
+            <div>
+              <dt>拟发布时间（北京时间）</dt>
+              <dd>{detail.plannedAt ? dateLabel(detail.plannedAt) : "尚未设置"}</dd>
+            </div>
+            <div>
+              <dt>实际发布时间</dt>
+              <dd>{detail.actualAt ? dateLabel(detail.actualAt) : detailCancelled ? "—" : "待回传"}</dd>
+            </div>
+            <div>
+              <dt>是否需要问卷</dt>
+              <dd>{detail.needsQuestionnaire ? "是" : "否"}</dd>
+            </div>
+          </dl>
+          <section className="pub-detail-directories">
+            <div className="section-heading">
+              <h3>发布目录</h3>
+              <small className="muted">{detailDirectories.length} 个</small>
+            </div>
+            <PublicationDirectoryDisclosure key={detail.id} directories={detailDirectories} layout="detail" />
+          </section>
+          <div className="section-heading pub-detail-section-heading">
+            <h3>发布进度</h3>
+          </div>
           <ol className="pub-timeline">
             <li className="done">
               <CheckCircle2 size={16} />
@@ -633,57 +702,37 @@ export default function Publishing({
                 </span>
               </div>
             </li>
-            <li
-              className={
-                detail.status === "已发布"
-                  ? "done"
-                  : detail.status === "发布失败"
-                    ? "failed"
-                    : ""
-              }
-            >
-              {detail.status === "已发布" ? (
-                <CheckCircle2 size={16} />
-              ) : detail.status === "发布失败" ? (
+            {detail.status !== "已取消排期" ? (
+              <li className={detail.actualAt ? "done" : detail.status === "发布失败" ? "failed" : ""}>
+                {detail.actualAt ? (
+                  <CheckCircle2 size={16} />
+                ) : detail.status === "发布失败" ? (
+                  <XCircle size={16} />
+                ) : (
+                  <CircleDashed size={16} />
+                )}
+                <div>
+                  <strong>{detail.status === "发布失败" ? "发布失败" : "正式发布"}</strong>
+                  <span>
+                    {detail.actualAt
+                      ? dateLabel(detail.actualAt)
+                      : detail.status === "发布失败"
+                        ? detail.error || "下游回传失败"
+                        : "等待下游正式发布后回传实际时间与链接"}
+                  </span>
+                </div>
+              </li>
+            ) : null}
+            {detailCancelled ? (
+              <li>
                 <XCircle size={16} />
-              ) : (
-                <CircleDashed size={16} />
-              )}
-              <div>
-                <strong>
-                  {detail.status === "发布失败" ? "发布失败" : "正式发布"}
-                </strong>
-                <span>
-                  {detail.status === "已发布"
-                    ? dateLabel(detail.actualAt!)
-                    : detail.status === "发布失败"
-                      ? detail.error || "下游回传失败"
-                      : "等待下游正式发布后回传实际时间与链接"}
-                </span>
-              </div>
-            </li>
+                <div>
+                  <strong>{detail.status}</strong>
+                  <span>{dateLabel(detail.updatedAt)}</span>
+                </div>
+              </li>
+            ) : null}
           </ol>
-          <div className="pub-key-info">
-            <div>
-              <small>拟发布时间 · 北京时间</small>
-              <strong>
-                {detail.plannedAt
-                  ? new Date(detail.plannedAt).toLocaleString("zh-CN", {
-                      timeZone: "Asia/Shanghai",
-                      hour12: false,
-                    })
-                  : "尚未设置"}
-              </strong>
-            </div>
-            <div>
-              <small>发布目录</small>
-              <strong>{detail.directoryPath || "未选择"}</strong>
-            </div>
-            <div>
-              <small>实际发布时间</small>
-              <strong>{detail.actualAt ? dateLabel(detail.actualAt) : "待回传"}</strong>
-            </div>
-          </div>
           {detail.error ? (
             <div className="inline-warning">{detail.error}</div>
           ) : null}
@@ -733,13 +782,11 @@ export default function Publishing({
               </article>
             ))
           ) : (
-            <div className="preview-awaiting">
-              <ImageIcon size={28} />
-              <strong>等待下游回传预览链接</strong>
-              <p>下游可在正式发布前或发布后回传预览链接。</p>
-            </div>
+            <p className="preview-awaiting">
+              {detailCancelled ? "没有预览链接" : "预览链接尚未回传"}
+            </p>
           )}
-          {detail.actualUrl ? (
+          {detail.status === "已发布" && detail.actualUrl ? (
             <article className="preview-link-card pub-actual-card">
               <div className="section-heading">
                 <strong>
@@ -821,7 +868,7 @@ export default function Publishing({
               </Button>
             </div>
           </article>
-          {can("publish") ? (
+          {can("publish") && !detailCancelled ? (
             <details className="prototype-controls">
               <summary>模拟下游回传（原型演示）</summary>
               <div className="actions">
@@ -1172,7 +1219,7 @@ export default function Publishing({
                     </div>
                   </div>
                   <div>
-                    <Field label="发布目录" required>
+                    <Field label={inputs.length > 1 ? "默认发布目录" : "发布目录"}>
                       <button
                         type="button"
                         className="catalog-chosen"
@@ -1180,18 +1227,23 @@ export default function Publishing({
                       >
                         <FolderTree size={16} />
                         <span>
-                          {sharedDir
-                            ? catalogPathById(sharedDir)
+                          {sharedDirectoryIds.length
+                            ? `已选 ${sharedDirectoryIds.length} 个目录`
                             : "点击选择发布目录"}
                         </span>
                         <ChevronRight size={15} />
                       </button>
                     </Field>
+                    {sharedDirectoryIds.length ? (
+                      <ul className="directory-paths">
+                        {sharedDirectoryIds.map((id) => <li key={id}>{catalogPathById(id)}</li>)}
+                      </ul>
+                    ) : null}
                   </div>
                 </div>
                 {inputs.length > 1 ? (
                   <p className="muted">
-                    所选内容使用同一排期；单份内容可在下方核对时单独设置目录。
+                    批次共用排期；每份内容可单独设置目录，所选目录统一发布或取消。
                   </p>
                 ) : null}
               </section>
@@ -1206,7 +1258,7 @@ export default function Publishing({
                       itemPending(
                         i,
                         assets.find((a) => a.id === i.assetId),
-                        sharedDir,
+                        sharedDirectoryIds,
                       );
                     const done = inputs.filter(
                       (i) => !pendingOf(i).length,
@@ -1240,7 +1292,7 @@ export default function Publishing({
                   <div className="release-review-tabs" role="tablist">
                     {inputs.map((i) => {
                       const a = assets.find((a) => a.id === i.assetId);
-                      const pending = itemPending(i, a, sharedDir);
+                      const pending = itemPending(i, a, sharedDirectoryIds);
                       return (
                         <button
                           key={i.assetId}
@@ -1285,7 +1337,7 @@ export default function Publishing({
                             const a = assets.find(
                               (a) => a.id === active.assetId,
                             );
-                            if (a) patch(releaseInput(a));
+                            if (a) patch({ ...releaseInput(a), needsQuestionnaire: active.needsQuestionnaire });
                           }}
                         >
                           更新为新版本
@@ -1296,7 +1348,7 @@ export default function Publishing({
                       const pending = itemPending(
                         active,
                         assets.find((a) => a.id === active.assetId),
-                        sharedDir,
+                        sharedDirectoryIds,
                       );
                       return (
                         <div className="release-item-status">
@@ -1332,11 +1384,7 @@ export default function Publishing({
                       <div className="snapshot-meta-tags release-tags-area">
                         <h4>材料标签</h4>
                         {(() => {
-                          const version =
-                            assets
-                              .find((a) => a.id === active.assetId)
-                              ?.versions.find((x) => x.number === active.version);
-                          const itemChips = tagChips(version?.tags || [], state);
+                          const itemChips = tagChips(activeTags, state);
                           return itemChips.length ? (
                             <span className="tag-chips">
                               {itemChips.map((c) => (
@@ -1352,63 +1400,47 @@ export default function Publishing({
                             <span className="muted">无</span>
                           );
                         })()}
-                        {(() => {
-                          const version =
-                            assets
-                              .find((a) => a.id === active.assetId)
-                              ?.versions.find((x) => x.number === active.version);
-                          const groups = pageTagGroups(version?.tags || [], state);
-                          if (!groups.size) return null;
-                          return (
-                            <div className="meta-page-tags">
-                              <h4>
-                                页级标签 · {groups.size} 页
-                              </h4>
-                              <div className="page-tag-rows">
-                                {[...groups.entries()]
-                                  .sort((a, b) => a[0] - b[0])
-                                  .map(([pageNum, list]) => (
-                                    <span key={pageNum}>
-                                      <b>P{pageNum}</b>
-                                      {list.map((t) => (
-                                        <span
-                                          className={`tag-chip ${originClass(t.origin)}`}
-                                          key={t.id}
-                                        >
-                                          {t.name}
-                                        </span>
-                                      ))}
-                                    </span>
-                                  ))}
-                              </div>
-                            </div>
-                          );
-                        })()}
+                        <PageTagBlock tags={activeTags} state={state} />
                       </div>
                     </div>
-                    <Field label="发布目录" required>
-                      <div className="item-directory-row">
-                        <span
-                          className={`item-directory-path ${active.directoryId || sharedDir ? "ok" : "warn"}`}
-                        >
-                          {active.directoryId
-                            ? catalogPathById(active.directoryId)
-                            : sharedDir
-                              ? `跟随默认目录：${catalogPathById(sharedDir)}`
-                              : "未选择"}
-                        </span>
-                        <Button onClick={() => setDirTarget(active.assetId)}>
-                          {active.directoryId ? "更换目录" : "单独设置目录"}
-                        </Button>
-                        {active.directoryId ? (
-                          <button
-                            className="text-link"
-                            onClick={() => patch({ directoryId: "" })}
-                          >
-                            跟随默认目录
-                          </button>
+                    {inputs.length > 1 || active.directoryIds ? (
+                      <div className="field">
+                        <span className="field-label">发布目录</span>
+                        <div className="item-directory-row">
+                          <span className="item-directory-path">
+                            {active.directoryIds
+                              ? `已单独设置 ${active.directoryIds.length} 个目录`
+                              : sharedDirectoryIds.length
+                                ? `跟随默认目录（${sharedDirectoryIds.length} 个）`
+                                : "未选择"}
+                          </span>
+                          <Button onClick={() => setDirTarget(active.assetId)}>
+                            {active.directoryIds ? "更换目录" : "单独设置目录"}
+                          </Button>
+                          {active.directoryIds ? (
+                            <button
+                              className="text-link"
+                              onClick={() => patch({ directoryIds: undefined })}
+                            >
+                              跟随默认目录
+                            </button>
+                          ) : null}
+                        </div>
+                        {active.directoryIds ? (
+                          <ul className="directory-paths">
+                            {active.directoryIds.map((id) => <li key={id}>{catalogPathById(id)}</li>)}
+                          </ul>
                         ) : null}
                       </div>
+                    ) : null}
+                    <Field label="是否需要问卷">
+                      <select
+                        value={active.needsQuestionnaire ? "yes" : "no"}
+                        onChange={(e) => patch({ needsQuestionnaire: e.target.value === "yes" })}
+                      >
+                        <option value="no">否</option>
+                        <option value="yes">是</option>
+                      </select>
                     </Field>
                     {active.summary ? (
                       <Field label="摘要">
@@ -1469,18 +1501,26 @@ export default function Publishing({
       ) : null}
       {dirTarget ? (
         <DirectoryPicker
-          value={
-            dirTarget === "shared"
-              ? sharedDir
-              : inputs.find((i) => i.assetId === dirTarget)?.directoryId || ""
-          }
-          onConfirm={(id) => {
-            if (dirTarget === "shared") setSharedDir(id);
-            else patch({ directoryId: id });
+          value={dirTarget === "shared" ? sharedDirectoryIds : active?.directoryIds ?? sharedDirectoryIds}
+          onConfirm={(ids) => {
+            if (dirTarget === "shared") setSharedDirectoryIds(ids);
+            else patch({ directoryIds: ids.length ? ids : undefined });
             setDirTarget("");
             setError("");
           }}
           onClose={() => setDirTarget("")}
+        />
+      ) : null}
+      {directoryFilterOpen ? (
+        <PublicationDirectoryFilter
+          paths={[...new Set(publications.flatMap((p) => publicationDirectories(p).map(({ path }) => path)))]}
+          value={directoryFilter}
+          onSelect={(path) => {
+            setDirectoryFilter(path);
+            setDirectoryFilterOpen(false);
+            setPage(1);
+          }}
+          onClose={() => setDirectoryFilterOpen(false)}
         />
       ) : null}
       {snapshotRecord ? (
@@ -1498,56 +1538,120 @@ export default function Publishing({
   );
 }
 
-function pageTagGroups(
-  tags: Binding[],
-  state: ReturnType<typeof useCMS>["state"],
-) {
-  const groups = new Map<
-    number,
-    { id: string; name: string; origin: Binding["origin"] }[]
-  >();
-  for (const b of tags) {
-    if (!b.page) continue;
-    const name = state.tags.find((t) => t.id === b.tagId)?.name;
-    if (!name) continue;
-    const list = groups.get(b.page) || [];
-    list.push({ id: b.tagId, name, origin: b.origin });
-    groups.set(b.page, list);
-  }
-  return groups;
+function DirectoryPathLabel({ path }: { path: string }) {
+  const parts = path.split(" / ");
+  const name = parts.pop();
+  return (
+    <span className="pub-directory-path" title={path}>
+      <strong>{name}</strong>
+      {parts.length ? <small>{parts.join(" / ")}</small> : null}
+    </span>
+  );
 }
+
+function PublicationDirectoryDisclosure({
+  directories,
+  layout,
+}: {
+  directories: ReturnType<typeof publicationDirectories>;
+  layout: "compact" | "detail";
+}) {
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const remaining = directories.length - 3;
+  if (!directories.length) return <span className="muted">{layout === "compact" ? "—" : "未选择目录"}</span>;
+  return (
+    <div className={`pub-directory-disclosure ${layout}`}>
+      <ul id={listId} className="pub-directory-paths" role="list">
+        {directories.slice(0, expanded ? directories.length : 3).map(({ id, path }) => (
+          <li key={id || path}><DirectoryPathLabel path={path} /></li>
+        ))}
+      </ul>
+      {remaining > 0 ? (
+        <button
+          type="button"
+          className="text-link pub-directory-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <ChevronDown size={14} />
+          {expanded ? "收起目录" : `展开其余 ${remaining} 个`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function PublicationDirectoryFilter({
+  paths,
+  value,
+  onSelect,
+  onClose,
+}: {
+  paths: string[];
+  value: string;
+  onSelect: (path: string) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const results = paths.filter((path) => terms.every((term) => path.toLowerCase().includes(term)));
+  return (
+    <Dialog title="筛选发布目录" onClose={onClose}>
+      <SearchBox value={query} onChange={setQuery} placeholder="搜索目录名称或路径" />
+      <div className="pub-directory-options" role="group" aria-label="发布目录选项">
+        {results.map((path) => (
+          <button key={path} type="button" aria-pressed={value === path} onClick={() => onSelect(path)}>
+            <DirectoryPathLabel path={path} />
+            {value === path ? <CheckCircle2 size={16} /> : null}
+          </button>
+        ))}
+        {!results.length ? <p className="muted">{paths.length ? "没有匹配的发布目录" : "暂无可筛选的发布目录"}</p> : null}
+      </div>
+    </Dialog>
+  );
+}
+
+function PublicationDirectoryList({
+  directories,
+}: {
+  directories: ReturnType<typeof publicationDirectories>;
+}) {
+  if (!directories.length) return <span className="muted">未选择</span>;
+  return (
+    <ul className="directory-paths">
+      {directories.map(({ id, path }) => <li key={id || path}>{path}</li>)}
+    </ul>
+  );
+}
+
 function PageTagBlock({
   tags,
   state,
-  defaultOpen = false,
 }: {
   tags: Binding[];
   state: ReturnType<typeof useCMS>["state"];
-  defaultOpen?: boolean;
 }) {
-  const groups = pageTagGroups(tags, state);
-  if (!groups.size) return null;
-  const total = [...groups.values()].reduce((n, list) => n + list.length, 0);
+  const seen = new Set<string>();
+  const chips = tags.flatMap(({ page, tagId, origin }) => {
+    if (!page || seen.has(tagId)) return [];
+    seen.add(tagId);
+    const name = state.tags.find((t) => t.id === tagId)?.name;
+    return name ? [{ id: tagId, name, origin }] : [];
+  });
+  if (!chips.length) return null;
   return (
-    <details className="page-tag-block" open={defaultOpen || undefined}>
-      <summary>
-        页级标签 · {groups.size} 页 · 共 {total} 个
-      </summary>
-      <div className="page-tag-rows">
-        {[...groups.entries()]
-          .sort((a, b) => a[0] - b[0])
-          .map(([pageNum, list]) => (
-            <span key={pageNum}>
-              <b>P{pageNum}</b>
-              {list.map((t) => (
-                <span className={`tag-chip ${originClass(t.origin)}`} key={t.id}>
-                  {t.name}
-                </span>
-              ))}
-            </span>
-          ))}
+    <div className="page-tag-block">
+      <h4>页级标签</h4>
+      <div className="tag-chips">
+        {chips.map((tag) => (
+          <span className={`tag-chip ${originClass(tag.origin)}`} key={tag.id}>
+            {tag.name}
+          </span>
+        ))}
       </div>
-    </details>
+    </div>
   );
 }
 
@@ -1565,13 +1669,9 @@ function PublicationSnapshot({
     asset?.versions.find((x) => x.number === record.version);
   const [page, setPage] = useState(1);
   const [pageCount, setPageCount] = useState(v?.pages || 0);
-  const chips = tagChips(record.snapshot?.tags || [], state);
-  const pageTags = (record.snapshot?.tags || []).filter(
-    (b) => b.page === page && state.tags.some((t) => t.id === b.tagId),
-  );
+  const tags = v?.tags || [];
+  const chips = tagChips(tags, state);
   const attempt = publicationAttempt(record, state);
-  const tagName = (id: string) =>
-    state.tags.find((t) => t.id === id)?.name || "";
   return (
     <Dialog
       wide
@@ -1599,9 +1699,13 @@ function PublicationSnapshot({
                 {record.plannedAt ? dateLabel(record.plannedAt) : "未设置"}
               </b>
             </span>
-            <span>
+            <div>
               <small>发布目录</small>
-              <b>{record.directoryPath || "未选择"}</b>
+              <PublicationDirectoryList directories={publicationDirectories(record)} />
+            </div>
+            <span>
+              <small>是否需要问卷</small>
+              <b>{record.needsQuestionnaire ? "是" : "否"}</b>
             </span>
             <span>
               <small>有效期至</small>
@@ -1627,19 +1731,24 @@ function PublicationSnapshot({
             ) : null}
           </div>
         </div>
-        {chips.length ? (
+        {chips.length || tags.some((b) => b.page) ? (
           <div className="snapshot-meta-tags">
-            <h4>材料标签</h4>
-            <span className="tag-chips">
-              {chips.map((c) => (
-                <span
-                  className={`tag-chip ${originClass(c.origin)}`}
-                  key={c.id}
-                >
-                  {c.name}
+            {chips.length ? (
+              <>
+                <h4>材料标签</h4>
+                <span className="tag-chips">
+                  {chips.map((c) => (
+                    <span
+                      className={`tag-chip ${originClass(c.origin)}`}
+                      key={c.id}
+                    >
+                      {c.name}
+                    </span>
+                  ))}
                 </span>
-              ))}
-            </span>
+              </>
+            ) : null}
+            <PageTagBlock tags={tags} state={state} />
           </div>
         ) : null}
       </div>
@@ -1656,16 +1765,6 @@ function PublicationSnapshot({
                   onClick={() => setPage(n)}
                 >
                   <PageCanvas version={v} page={n} thumbnail />
-                  <div className="page-rail-tags">
-                    {(record.snapshot?.tags || [])
-                      .filter((b) => b.page === n)
-                      .map((b) => ({ id: b.tagId, name: tagName(b.tagId) }))
-                      .filter((b) => b.name)
-                      .slice(0, 2)
-                      .map((b) => (
-                        <small key={b.id}>{b.name}</small>
-                      ))}
-                  </div>
                   <span>第 {n} 页</span>
                 </button>
               ),
@@ -1678,28 +1777,6 @@ function PublicationSnapshot({
             onPage={setPage}
             onCount={setPageCount}
           />
-          <aside className="page-tags-panel panel">
-            <div className="page-tag-heading">
-              <div>
-                <span className="eyebrow">页级标签</span>
-                <h2>第 {page} 页</h2>
-              </div>
-            </div>
-            {pageTags.length ? (
-              <span className="tag-chips">
-                {pageTags.map((b) => (
-                  <span
-                    className={`tag-chip ${originClass(b.origin)}`}
-                    key={b.tagId}
-                  >
-                    {tagName(b.tagId)}
-                  </span>
-                ))}
-              </span>
-            ) : (
-              <p className="muted">本页没有页级标签</p>
-            )}
-          </aside>
         </div>
       ) : (
         <>
@@ -1727,6 +1804,7 @@ export function PublicationPreview({ id }: { id: string }) {
   const published = params.has("published");
   const port = params.get("port") || "";
   if (!p) return <Empty title="链接不存在或无权访问" />;
+  if (published && p.status !== "已发布") return <Empty title="此内容未发布或已下架" />;
   if (revision && Number(revision) !== p.revision)
     return (
       <Empty
@@ -1761,8 +1839,9 @@ export function PublicationPreview({ id }: { id: string }) {
         <AssetImage src={p.cover} alt="发布封面" />
         <h1>{p.title}</h1>
         <p className="muted">
-          {p.cmsCode} · V{p.version}.0 · {p.directoryPath || ""}
+          {p.cmsCode} · V{p.version}.0
         </p>
+        <PublicationDirectoryList directories={publicationDirectories(p)} />
         {p.actualAt && published ? (
           <p className="muted">实际发布时间：{dateLabel(p.actualAt)}</p>
         ) : null}

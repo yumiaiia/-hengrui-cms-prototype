@@ -16,8 +16,8 @@ export interface ReleaseInput {
   summary: string;
   cover: string;
   thumbnail: string;
-  /** 留空表示跟随本批次共享目录。 */
-  directoryId?: string;
+  directoryIds?: string[];
+  needsQuestionnaire: boolean;
 }
 export function releaseInput(asset: State["assets"][number]): ReleaseInput {
   const v = current(asset);
@@ -28,7 +28,7 @@ export function releaseInput(asset: State["assets"][number]): ReleaseInput {
     summary: v.summary,
     cover: v.cover || v.thumbnail || "",
     thumbnail: v.thumbnail || v.cover || "",
-    directoryId: "",
+    needsQuestionnaire: false,
   };
 }
 export function cmsCode(assetId: string, version: number, state: State) {
@@ -101,16 +101,31 @@ export function publicationVersionNotice(
   if (p.version === currentVersion) return "";
   return `本记录发布的是 V${p.version}.0 快照；内容当前为 V${currentVersion}.0，再次发布将使用最新版本。`;
 }
-/** 同一内容同一版本发往同一目录（发布对象）的第几次提交。 */
+export function publicationDirectories(p: Publication) {
+  if (p.directories) return p.directories;
+  const path = p.directoryPath || catalogPathById(p.directoryId || "");
+  return path ? [{ id: p.directoryId, path }] : [];
+}
+
+function submissionTime(p: Publication) {
+  return p.submittedAt || p.createdAt;
+}
+
+export function comparePublicationOrder(a: Publication, b: Publication, bySchedule: boolean) {
+  if (bySchedule) {
+    const scheduledOrder = (a.plannedAt || "9999").localeCompare(b.plannedAt || "9999");
+    if (scheduledOrder) return scheduledOrder;
+  }
+  return submissionTime(b).localeCompare(submissionTime(a));
+}
+
 export function publicationAttempt(p: Publication, state: State) {
+  const directoryKey = (record: Publication) =>
+    publicationDirectories(record).map(({ id, path }) => id || path).sort().join("|");
+  const key = directoryKey(p);
   const peers = (state.publications || [])
-    .filter(
-      (o) =>
-        o.assetId === p.assetId &&
-        o.version === p.version &&
-        (o.directoryId || "") === (p.directoryId || ""),
-    )
-    .sort((a, b) => (a.submittedAt || a.createdAt).localeCompare(b.submittedAt || b.createdAt));
+    .filter((o) => o.assetId === p.assetId && o.version === p.version && directoryKey(o) === key)
+    .sort((a, b) => submissionTime(a).localeCompare(submissionTime(b)));
   return peers.findIndex((o) => o.id === p.id) + 1;
 }
 // Validate the whole selection before writing any record: no partial batch submission.
@@ -118,7 +133,7 @@ export function saveReleaseBatch(
   state: State,
   inputs: ReleaseInput[],
   plannedAt: string,
-  sharedDirectoryId: string,
+  sharedDirectoryIds: string[],
   replacesId?: string,
 ) {
   const actor = state.users.find((u) => u.id === state.userId);
@@ -132,9 +147,9 @@ export function saveReleaseBatch(
     throw new Error("请填写有效的拟发布时间。");
   if (Date.parse(plannedAt) <= Date.now())
     throw new Error("请选择未来的拟发布时间（北京时间）。");
-  const directoryIdPer = (input: ReleaseInput) =>
-    input.directoryId || sharedDirectoryId;
-  if (inputs.some((i) => !directoryIdPer(i)))
+  const directoriesFor = (input: ReleaseInput) =>
+    input.directoryIds ?? sharedDirectoryIds;
+  if (inputs.some((i) => !directoriesFor(i).length))
     throw new Error("请为每份内容选择发布目录。");
   const checked = inputs.map((input) => {
     const a = allowed.find((a) => a.id === input.assetId);
@@ -160,9 +175,9 @@ export function saveReleaseBatch(
       throw new Error(`《${input.title}》：${problems.join("；")}`);
     return { input, v };
   });
-  const records: Publication[] = checked.map(({ input, v }) => {
-    const directoryId = directoryIdPer(input);
-    return {
+  const submittedAt = now();
+  const records = checked.map(
+    ({ input, v }): Publication => ({
       id: uid("publication"),
       assetId: input.assetId,
       version: input.version,
@@ -173,8 +188,8 @@ export function saveReleaseBatch(
       thumbnail: input.thumbnail,
       snapshot: structuredClone(v),
       submittedBy: actor!.id,
-      directoryId,
-      directoryPath: catalogPathById(directoryId) || undefined,
+      directories: directoriesFor(input).map((id) => ({ id, path: catalogPathById(id) })),
+      needsQuestionnaire: input.needsQuestionnaire,
       author: v.author,
       createBy: assetOwnerDepartment(
         state,
@@ -185,14 +200,14 @@ export function saveReleaseBatch(
       plannedAt,
       expiredTime: v.approval.snapshot?.expiry || v.expiry,
       status: "待发布",
-      submittedAt: now(),
-      createdAt: now(),
-      updatedAt: now(),
+      submittedAt,
+      createdAt: submittedAt,
+      updatedAt: submittedAt,
       revision: 1,
       replacesId,
       previews: [],
-    };
-  });
+    }),
+  );
   state.publications ||= [];
   state.publications.unshift(...records);
   return records.map((p) => p.id);

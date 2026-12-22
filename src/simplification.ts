@@ -5,11 +5,12 @@ export const publicationStatuses: PublicationStatus[] = [
   "待发布",
   "已发布",
   "发布失败",
+  "已取消排期",
+  "已取消发布",
 ];
 export function normalizePublicationStatus(status: string): PublicationStatus {
-  if (["处理失败", "发布失败", "需处理"].includes(status)) return "发布失败";
-  if (status === "已发布") return status;
-  return "待发布";
+  if (status === "处理失败" || status === "需处理") return "发布失败";
+  return publicationStatuses.find((value) => value === status) ?? "待发布";
 }
 export function prepareSimplification(state: State): State {
   if ((state.simplificationRevision || 0) >= 2) return state;

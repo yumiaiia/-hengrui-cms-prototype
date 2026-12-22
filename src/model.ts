@@ -132,7 +132,12 @@ export interface Version {
     }
   >;
 }
-export type PublicationStatus = "待发布" | "已发布" | "发布失败";
+export type PublicationStatus =
+  | "待发布"
+  | "已发布"
+  | "发布失败"
+  | "已取消排期"
+  | "已取消发布";
 export interface PublicationLink {
   id: string;
   url: string;
@@ -151,8 +156,10 @@ export interface Publication {
   snapshot?: Version;
   submittedBy?: string;
   replacesId?: string;
+  directories?: { id?: string; path: string }[];
   directoryId?: string;
   directoryPath?: string;
+  needsQuestionnaire?: boolean;
   author?: string;
   createBy?: string;
   approvalCode?: string;

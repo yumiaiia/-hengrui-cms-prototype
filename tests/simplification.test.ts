@@ -94,7 +94,9 @@ describe("精简数据迁移", () => {
     );
     expect(prepareSimplification(next)).toBe(next);
   });
-  it("三态映射覆盖旧发布状态", () => {
+  it("兼容旧发布状态并保留取消状态", () => {
+    expect(normalizePublicationStatus("已取消排期")).toBe("已取消排期");
+    expect(normalizePublicationStatus("已取消发布")).toBe("已取消发布");
     expect(
       [
         "草稿",

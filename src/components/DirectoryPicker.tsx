@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Search, Square } from "lucide-react";
 import { Button, Dialog, SearchBox } from "./ui";
 import { catalogPath, searchCatalog, type CatalogEntry } from "../catalog";
 
 interface Props {
-  value: string;
-  onConfirm: (id: string) => void;
+  value: string[];
+  onConfirm: (ids: string[]) => void;
   onClose: () => void;
 }
 function leafPath(entry: CatalogEntry) {
@@ -22,7 +22,9 @@ function leafPath(entry: CatalogEntry) {
 export function DirectoryPicker({ value, onConfirm, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState(value);
-  const [syncedAt, setSyncedAt] = useState("");
+  function toggleChoice(id: string) {
+    setChosen((ids) => ids.includes(id) ? ids.filter((value) => value !== id) : [...ids, id]);
+  }
   const [openKeys, setOpenKeys] = useState<string[]>(() => {
     const first = searchCatalog("")[0];
     return first ? [`p:${first.platform}`, `g:${first.platform}:${first.section}:${first.zone}`] : [];
@@ -62,31 +64,19 @@ export function DirectoryPicker({ value, onConfirm, onClose }: Props) {
       onClose={onClose}
       footer={
         <>
+          <span className="composer-footer-count" aria-live="polite">已选 {chosen.length} 个目录</span>
           <Button onClick={onClose}>取消</Button>
-          <Button
-            variant="primary"
-            disabled={!chosen}
-            onClick={() => onConfirm(chosen)}
-          >
+          <Button variant="primary" onClick={() => onConfirm(chosen)}>
             确认目录
           </Button>
         </>
       }
     >
-      <div className="catalog-picker-head">
-        <SearchBox
-          value={query}
-          onChange={setQuery}
-          placeholder="搜索平台、板块、专区、领域或分类"
-        />
-        <Button
-          icon={<RefreshCw size={14} />}
-          onClick={() => setSyncedAt(new Date().toLocaleTimeString("zh-CN"))}
-        >
-          从下游同步目录
-        </Button>
-        {syncedAt ? <span className="muted">{syncedAt} 已同步</span> : null}
-      </div>
+      <SearchBox
+        value={query}
+        onChange={setQuery}
+        placeholder="搜索平台、板块、专区、领域或分类"
+      />
       <div className="catalog-tree">
         {tree.length ? (
           tree.map((platform) => (
@@ -121,17 +111,21 @@ export function DirectoryPicker({ value, onConfirm, onClose }: Props) {
                         <span>{group.entries.length} 条目录</span>
                       </button>
                       {expanded(group.key)
-                        ? group.entries.map((entry) => (
-                            <button
-                              key={entry.id}
-                              className={`catalog-option ${chosen === entry.id ? "selected" : ""}`}
-                              title={catalogPath(entry)}
-                              onClick={() => setChosen(entry.id)}
-                            >
-                              <span>{leafPath(entry)}</span>
-                              {chosen === entry.id ? <Check size={15} /> : null}
-                            </button>
-                          ))
+                        ? group.entries.map((entry) => {
+                            const selected = chosen.includes(entry.id);
+                            return (
+                              <button
+                                key={entry.id}
+                                className={`catalog-option ${selected ? "selected" : ""}`}
+                                aria-pressed={selected}
+                                title={catalogPath(entry)}
+                                onClick={() => toggleChoice(entry.id)}
+                              >
+                                <span>{leafPath(entry)}</span>
+                                {selected ? <Check size={15} /> : <Square size={15} />}
+                              </button>
+                            );
+                          })
                         : null}
                     </div>
                   ))
