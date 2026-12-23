@@ -7,6 +7,7 @@ import {
   comparePublicationOrder,
   publicationDirectories,
   releaseInput,
+  releasePayload,
   saveReleaseBatch,
   publicationVersionNotice,
 } from "../src/publication";
@@ -44,6 +45,31 @@ describe("批量发布与版本快照", () => {
     expect(s.publications?.find((p) => p.id === ids[0])?.cover).not.toBe(
       current(a).thumbnail,
     );
+  });
+  it("缺审批和有效期可发布，保存作者与发表日期但不带页级标签", () => {
+    const { s, a, b } = workspace();
+    const v = current(a);
+    v.approval = { mode: "pending" };
+    v.expiry = undefined;
+    v.author = "原作者";
+    v.sourcePublished = "2026-12-18";
+    current(b).expiry = undefined;
+    expect(releaseInput(a)).toMatchObject({ author: "原作者", articleDate: "2026-12-18" });
+    const input = { ...releaseInput(a), author: "编辑部", articleDate: "2026-12-19" };
+    const plannedAt = future();
+    expect(saveReleaseBatch(s, [input, releaseInput(b)], plannedAt, ["1"])).toHaveLength(2);
+    const record = s.publications![0];
+    expect(record).toMatchObject({ author: "编辑部", articleDate: "2026-12-19", plannedAt, status: "待发布" });
+    expect(record.snapshot?.tags).toEqual(v.tags.filter((tag) => !tag.page));
+    expect(v.tags.some((tag) => tag.page)).toBe(true);
+    expect(releasePayload(input, s, plannedAt, "1")).toMatchObject({
+      author: "编辑部",
+      article_date: "2026-12-19",
+      publish_time: plannedAt,
+      tags: v.tags.filter((tag) => !tag.page).map((tag) => s.tags.find((t) => t.id === tag.tagId)?.name).filter(Boolean),
+    });
+    v.expiry = "2000-01-01";
+    expect(() => saveReleaseBatch(s, [input], plannedAt, ["1"])).toThrow("已过期");
   });
   it("一份内容缺少图片时整批不提交，补默认图片后可提交", () => {
     const { s, a, b } = workspace();

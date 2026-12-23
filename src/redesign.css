@@ -1134,38 +1134,171 @@
   margin-top: 7px;
   font-weight: 500;
 }
-.preview-link-card {
-  border: 1px solid #e0e7f0;
+.publication-preview-panel {
+  background: #f2f6fa;
+  border: 1px solid #dce5ef;
+  border-radius: 10px;
+  margin: 10px 0 20px;
+  padding: 12px;
+}
+.publication-preview-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.publication-preview-switch {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #dae4ef;
   border-radius: 8px;
-  padding: 16px;
-  margin: 12px 0;
+  background: #e8eef6;
 }
-.preview-link-card .section-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+.publication-preview-switch button {
+  padding: 5px 10px;
+  border-radius: 5px;
+  color: #435671;
+  font-size: 12px;
 }
-.preview-link-card strong {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
+.publication-preview-switch button[aria-pressed="true"] {
+  background: white;
+  color: #174880;
+  font-weight: 600;
 }
-.preview-link-card small {
-  color: #8b99ae;
-  font-size: 10px;
-}
-.preview-link-actions {
-  display: flex;
-  gap: 8px;
-  margin: 14px 0;
-}
-.preview-link-actions .btn {
-  font-size: 11px;
+.publication-preview-tools select {
   height: 32px;
-  padding: 0 10px;
+  padding: 0 8px;
+  border: 1px solid #d4dfec;
+  border-radius: 6px;
+  background: white;
+  color: #435671;
+  font-size: 12px;
+}
+.publication-preview-phone {
+  max-width: 340px;
+  margin: auto;
+  border: 4px solid #263956;
+  border-radius: 24px;
+  overflow: hidden;
+  background: white;
+}
+.publication-phone-header {
+  padding: 11px 12px;
+  border-bottom: 1px solid #e2eaf2;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: #20354e;
+}
+.publication-phone-scroll {
+  max-height: min(54vh, 440px);
+  overflow: auto;
+}
+.publication-phone-feed {
+  padding: 14px;
+  background: #edf3f9;
+}
+.publication-feed-category {
+  margin: 0 0 9px;
+  color: #293f5e;
+  font-weight: 650;
+}
+.publication-feed-card {
+  overflow: hidden;
+  border: 1px solid #dce6ef;
+  border-radius: 8px;
+  background: white;
+}
+.publication-feed-card > img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+.publication-feed-card > div {
+  padding: 10px 12px;
+}
+.publication-feed-card h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: #20354e;
+}
+.publication-feed-card p {
+  font-size: 12px;
+  color: #435671;
+}
+.publication-feed-card > button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 34px;
+  border-top: 1px solid #e6edf4;
+  color: #185798;
+  font-size: 12px;
+  font-weight: 600;
+}
+.publication-article {
+  padding: 14px;
+}
+.publication-article h2 {
+  margin: 0 0 6px;
+  color: #20354e;
+  font-size: 17px;
+  line-height: 1.45;
+}
+.publication-byline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 5px 0 8px;
+  color: #5a6c83;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.publication-article > p:not(.publication-byline) {
+  margin: 10px 0;
+  color: #33445c;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.publication-article-visual {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  margin: 10px 0;
+  border-radius: 5px;
+  object-fit: contain;
+  background: #edf3f9;
+}
+.publication-article .content-video-caption {
+  display: none;
+}
+.publication-scan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  border: 1px solid #dce5ef;
+  border-radius: 8px;
+  margin: 10px 0 20px;
+  padding: 10px 14px;
+}
+.publication-scan small {
+  display: block;
+  margin-top: 4px;
+  color: #5a6c83;
+}
+.release-article-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px 16px;
 }
 .preview-awaiting {
   margin: 8px 0 18px;
@@ -1946,13 +2079,6 @@
   border-radius: 4px;
   margin-left: 8px;
   font-size: 10px;
-}
-.preview-url {
-  display: block;
-  font-size: 10px;
-  overflow-wrap: anywhere;
-  margin: 10px 0;
-  color: #647b9e;
 }
 .page-rail-tags {
   display: flex;
@@ -4995,18 +5121,6 @@ tr:focus-within .def-set,
   margin-top: 2px;
   line-height: 1.6;
   overflow-wrap: anywhere;
-}
-.page-tag-block {
-  margin-top: 10px;
-}
-.page-tag-block h4 {
-  margin: 0 0 6px;
-  font-size: 11px;
-  color: #8d98aa;
-  font-weight: 500;
-}
-.release-picker-card .page-tag-block {
-  margin: 2px 0 0 28px;
 }
 .release-setup-grid {
   display: grid;

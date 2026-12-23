@@ -161,6 +161,7 @@ export interface Publication {
   directoryPath?: string;
   needsQuestionnaire?: boolean;
   author?: string;
+  articleDate?: string;
   createBy?: string;
   approvalCode?: string;
   articleType?: number;

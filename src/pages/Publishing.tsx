@@ -3,19 +3,17 @@ import {
   publicationStatuses,
 } from "../simplification";
 import { originClass } from "../tagResults";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowLeft,
-  ArrowUpRight,
   CalendarClock,
   CheckCircle2,
   CircleDashed,
-  Copy,
   ExternalLink,
   FolderTree,
   ChevronDown,
-  Link as LinkIcon,
+  QrCode,
   Plus,
   Send,
   X,
@@ -31,6 +29,7 @@ import {
   uid,
   type Binding,
   type Publication,
+  type Version,
 } from "../model";
 import { matchesTags, paginated, publicationProblems } from "../workflow";
 import {
@@ -57,9 +56,9 @@ import {
   SearchBox,
 } from "../components/ui";
 import { TagFilter } from "../components/TagFilter";
-import { ApprovalEditor } from "../components/ApprovalEditor";
 import { DocumentReader, PageCanvas } from "../components/DocumentReader";
-import { ContentMedia } from "../components/ContentMedia";
+import { ContentMedia, VideoPreview } from "../components/ContentMedia";
+import { loadBlob } from "../storage";
 export function localTime(value: string) {
   if (!value) return "";
   return new Intl.DateTimeFormat("sv-SE", {
@@ -173,9 +172,7 @@ export default function Publishing({
   const [pickerKind, setPickerKind] = useState("");
   const [pickerSource, setPickerSource] = useState("");
   const [pickerTags, setPickerTags] = useState<string[]>([]);
-  const [pickerPageTags, setPickerPageTags] = useState<string[]>([]);
   const [onlyReady, setOnlyReady] = useState(false);
-  const [approvalId, setApprovalId] = useState("");
   const [snapshotId, setSnapshotId] = useState("");
   const filterAsset = assetFilter || (!embedded ? params.get("asset") : "");
   const publications = (state.publications || []).filter(
@@ -189,6 +186,7 @@ export default function Publishing({
       (p) => p.id === selected && assets.some((a) => a.id === p.assetId),
     );
   const detailAsset = assets.find((a) => a.id === detail?.assetId);
+  const detailVersion = detail?.snapshot ?? detailAsset?.versions.find((v) => v.number === detail?.version);
   const cancelAction = detail?.status === "待发布" ? "取消排期" : detail?.status === "已发布" ? "取消发布" : null;
   const detailCancelled = detail?.status === "已取消排期" || detail?.status === "已取消发布";
   const snapshotRecord = publications.find((p) => p.id === snapshotId);
@@ -211,15 +209,7 @@ export default function Publishing({
         v.tags.filter((b) => !b.page),
         pickerTags,
         state.tags,
-      ) &&
-      (!pickerPageTags.length ||
-        Array.from({ length: v.pages }, (_, i) => i + 1).some((page) =>
-          matchesTags(
-            v.tags.filter((b) => b.page === page),
-            pickerPageTags,
-            state.tags,
-          ),
-        ))
+      )
     );
   });
   const keyword = search.trim().toLowerCase();
@@ -242,7 +232,15 @@ export default function Publishing({
     const a = record ? assets.find((a) => a.id === record.assetId) : undefined;
     setReplacesId(record ? record.id : "");
     // 再次发布始终带入该内容的最新版本。
-    setInputs(record && a ? [{ ...releaseInput(a), needsQuestionnaire: record.needsQuestionnaire ?? false }] : []);
+    if (record && a) {
+      const input = releaseInput(a);
+      setInputs([{
+        ...input,
+        author: record.author ?? input.author,
+        articleDate: record.articleDate ?? input.articleDate,
+        needsQuestionnaire: record.needsQuestionnaire ?? false,
+      }]);
+    } else setInputs([]);
     setActiveId(a?.id || "");
     setStep(a ? 2 : 1);
     setSharedDirectoryIds(record ? publicationDirectories(record).flatMap(({ id }) => id ? [id] : []) : []);
@@ -251,7 +249,6 @@ export default function Publishing({
     setEditing(true);
     setPickerQuery("");
     setPickerTags([]);
-    setPickerPageTags([]);
     setPickerKind("");
     setPickerSource("");
   }
@@ -419,7 +416,7 @@ export default function Publishing({
                 <th>状态</th>
                 <th>发布时间</th>
                 <th>最近更新</th>
-                <th>链接</th>
+                <th>预览 / 扫码</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -514,20 +511,15 @@ export default function Publishing({
                           className="text-link"
                           onClick={() => setSelected(p.id)}
                         >
-                          预览 {p.previews.length} 条 <ArrowUpRight size={13} />
+                          查看预览{p.previews.length > 1 ? `（${p.previews.length}）` : ""} <ChevronRight size={13} />
                         </button>
                       ) : (
                         <small className="muted">预览待回传</small>
                       )}
                       {p.status === "已发布" && p.actualUrl ? (
-                        <a
-                          className="text-link"
-                          href={p.actualUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          正式链接 <ExternalLink size={13} />
-                        </a>
+                        <button className="text-link" onClick={() => setQr(p.actualUrl!)}>
+                          发布二维码 <QrCode size={13} />
+                        </button>
                       ) : null}
                     </td>
                     <td>
@@ -736,97 +728,29 @@ export default function Publishing({
           {detail.error ? (
             <div className="inline-warning">{detail.error}</div>
           ) : null}
-          <div className="section-heading">
-            <h3>发布链接</h3>
-          </div>
+          <div className="section-heading"><h3>发布预览</h3></div>
           {detail.previews.length ? (
-            detail.previews.map((p) => (
-              <article className="preview-link-card" key={p.id}>
-                <div className="section-heading">
-                  <strong>
-                    <LinkIcon size={15} />
-                    预览链接{p.label ? ` · ${p.label}` : ""}
-                  </strong>
-                  <small>{dateLabel(p.returnedAt)} 回传</small>
-                </div>
-                <div className="preview-link-actions">
-                  <a
-                    className="btn btn-secondary"
-                    href={p.url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    查看预览 <ExternalLink size={14} />
-                  </a>
-                  <Button
-                    icon={<Copy size={14} />}
-                    onClick={() => {
-                      void navigator.clipboard
-                        .writeText(p.url)
-                        .then(() => toast("预览链接已复制"))
-                        .catch(() => toast("复制失败，请手动复制链接。"));
-                    }}
-                  >
-                    复制链接
-                  </Button>
-                  <Button onClick={() => setQr(p.url)}>二维码</Button>
-                </div>
-                <a
-                  className="preview-url"
-                  href={p.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {p.url}
-                </a>
-              </article>
-            ))
+            <InlinePublicationPreview
+              key={`${detail.id}-${detail.revision}`}
+              record={detail}
+              version={detailVersion}
+              state={state}
+            />
           ) : (
-            <p className="preview-awaiting">
-              {detailCancelled ? "没有预览链接" : "预览链接尚未回传"}
-            </p>
+            <p className="preview-awaiting">{detailCancelled ? "没有预览" : "预览尚未回传"}</p>
           )}
+          <div className="section-heading"><h3>正式发布</h3></div>
           {detail.status === "已发布" && detail.actualUrl ? (
-            <article className="preview-link-card pub-actual-card">
-              <div className="section-heading">
-                <strong>
-                  <CheckCircle2 size={15} />
-                  实际发布链接
-                </strong>
-                <small>{dateLabel(detail.actualAt!)} 正式发布</small>
+            <div className="publication-scan">
+              <QRCodeSVG value={detail.actualUrl} size={132} marginSize={2} title="正式发布二维码" />
+              <div>
+                <strong>扫码查看发布内容</strong>
+                {detail.actualAt ? <small>{dateLabel(detail.actualAt)} 正式发布</small> : null}
               </div>
-              <div className="preview-link-actions">
-                <a
-                  className="btn btn-secondary"
-                  href={detail.actualUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  查看发布页 <ExternalLink size={14} />
-                </a>
-                <Button
-                  icon={<Copy size={14} />}
-                  onClick={() => {
-                    void navigator.clipboard
-                      .writeText(detail.actualUrl!)
-                      .then(() => toast("发布链接已复制"))
-                      .catch(() => toast("复制失败，请手动复制链接。"));
-                  }}
-                >
-                  复制链接
-                </Button>
-                <Button onClick={() => setQr(detail.actualUrl!)}>二维码</Button>
-              </div>
-              <a
-                className="preview-url"
-                href={detail.actualUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {detail.actualUrl}
-              </a>
-            </article>
-          ) : null}
+            </div>
+          ) : (
+            <p className="preview-awaiting">{detailCancelled ? "—" : "待回传"}</p>
+          )}
           <div className="section-heading">
             <h3>发布快照</h3>
           </div>
@@ -990,11 +914,6 @@ export default function Publishing({
                   selected={pickerTags}
                   onChange={setPickerTags}
                 />
-                <TagFilter
-                  scope="页级标签"
-                  selected={pickerPageTags}
-                  onChange={setPickerPageTags}
-                />
                 <label className="checkbox-label">
                   <input
                     type="checkbox"
@@ -1004,28 +923,15 @@ export default function Publishing({
                   仅看可发布内容
                 </label>
               </div>
-              {pickerTags.length || pickerPageTags.length ? (
+              {pickerTags.length ? (
                 <div className="applied-filters">
-                  {[...pickerTags, ...pickerPageTags].map((id) => (
-                    <button
-                      key={id}
-                      onClick={() => {
-                        setPickerTags((old) => old.filter((t) => t !== id));
-                        setPickerPageTags((old) => old.filter((t) => t !== id));
-                      }}
-                    >
+                  {pickerTags.map((id) => (
+                    <button key={id} onClick={() => setPickerTags((old) => old.filter((t) => t !== id))}>
                       {state.tags.find((t) => t.id === id)?.name}
                       <X size={12} />
                     </button>
                   ))}
-                  <button
-                    onClick={() => {
-                      setPickerTags([]);
-                      setPickerPageTags([]);
-                    }}
-                  >
-                    清空标签
-                  </button>
+                  <button onClick={() => setPickerTags([])}>清空标签</button>
                 </div>
               ) : null}
               <div className="release-picker-layout">
@@ -1110,7 +1016,6 @@ export default function Publishing({
                                 })()}
                               </span>
                             </label>
-                            <PageTagBlock tags={v.tags} state={state} />
                             <div className="release-pick-actions">
                               <a
                                 className="text-link"
@@ -1121,20 +1026,7 @@ export default function Publishing({
                                 查看内容 <ExternalLink size={12} />
                               </a>
                               {problems.length ? (
-                                <>
-                                  <small className="release-block-reason">
-                                    {problems.join("；")}
-                                  </small>
-                                  {v.approval.mode === "pending" ? (
-                                    <button
-                                      className="text-link"
-                                      disabled={!can("edit")}
-                                      onClick={() => setApprovalId(a.id)}
-                                    >
-                                      补充审批信息
-                                    </button>
-                                  ) : null}
-                                </>
+                                <small className="release-block-reason">{problems.join("；")}</small>
                               ) : (
                                 <small className="release-ready">可发布</small>
                               )}
@@ -1337,7 +1229,12 @@ export default function Publishing({
                             const a = assets.find(
                               (a) => a.id === active.assetId,
                             );
-                            if (a) patch({ ...releaseInput(a), needsQuestionnaire: active.needsQuestionnaire });
+                            if (a) patch({
+                              ...releaseInput(a),
+                              author: active.author,
+                              articleDate: active.articleDate,
+                              needsQuestionnaire: active.needsQuestionnaire,
+                            });
                           }}
                         >
                           更新为新版本
@@ -1400,7 +1297,6 @@ export default function Publishing({
                             <span className="muted">无</span>
                           );
                         })()}
-                        <PageTagBlock tags={activeTags} state={state} />
                       </div>
                     </div>
                     {inputs.length > 1 || active.directoryIds ? (
@@ -1433,15 +1329,28 @@ export default function Publishing({
                         ) : null}
                       </div>
                     ) : null}
-                    <Field label="是否需要问卷">
-                      <select
-                        value={active.needsQuestionnaire ? "yes" : "no"}
-                        onChange={(e) => patch({ needsQuestionnaire: e.target.value === "yes" })}
-                      >
-                        <option value="no">否</option>
-                        <option value="yes">是</option>
-                      </select>
-                    </Field>
+                    <div className="release-article-fields">
+                      <Field label="作者">
+                        <input value={active.author} onChange={(e) => patch({ author: e.target.value })} placeholder="选填" />
+                      </Field>
+                      <Field label="发表时间">
+                        <input
+                          type="date"
+                          value={active.articleDate}
+                          onInput={(e) => patch({ articleDate: e.currentTarget.value })}
+                          onChange={(e) => patch({ articleDate: e.target.value })}
+                        />
+                      </Field>
+                      <Field label="是否需要问卷">
+                        <select
+                          value={active.needsQuestionnaire ? "yes" : "no"}
+                          onChange={(e) => patch({ needsQuestionnaire: e.target.value === "yes" })}
+                        >
+                          <option value="no">否</option>
+                          <option value="yes">是</option>
+                        </select>
+                      </Field>
+                    </div>
                     {active.summary ? (
                       <Field label="摘要">
                         <p className="release-readonly-text">{active.summary}</p>
@@ -1493,12 +1402,6 @@ export default function Publishing({
           ) : null}
         </Dialog>
       ) : null}
-      {approvalId ? (
-        <ApprovalEditor
-          assetIds={[approvalId]}
-          onClose={() => setApprovalId("")}
-        />
-      ) : null}
       {dirTarget ? (
         <DirectoryPicker
           value={dirTarget === "shared" ? sharedDirectoryIds : active?.directoryIds ?? sharedDirectoryIds}
@@ -1527,10 +1430,10 @@ export default function Publishing({
         <PublicationSnapshot record={snapshotRecord} onClose={() => setSnapshotId("")} />
       ) : null}
       {qr ? (
-        <Dialog title="扫码查看发布链接" onClose={() => setQr("")}>
+        <Dialog title="发布二维码" onClose={() => setQr("")}>
           <div className="qr-preview">
-            <QRCodeSVG value={qr} size={220} />
-            <p>使用手机扫描二维码查看链接内容。</p>
+            <QRCodeSVG value={qr} size={220} marginSize={2} title="正式发布二维码" />
+            <p>扫码查看发布内容</p>
           </div>
         </Dialog>
       ) : null}
@@ -1626,33 +1529,118 @@ function PublicationDirectoryList({
   );
 }
 
-function PageTagBlock({
-  tags,
-  state,
-}: {
-  tags: Binding[];
+function InlinePublicationPreview({ record, version, state }: {
+  record: Publication;
+  version?: Version;
   state: ReturnType<typeof useCMS>["state"];
 }) {
-  const seen = new Set<string>();
-  const chips = tags.flatMap(({ page, tagId, origin }) => {
-    if (!page || seen.has(tagId)) return [];
-    seen.add(tagId);
-    const name = state.tags.find((t) => t.id === tagId)?.name;
-    return name ? [{ id: tagId, name, origin }] : [];
-  });
-  if (!chips.length) return null;
+  const [view, setView] = useState<"cover" | "article">("cover");
+  const [previewId, setPreviewId] = useState(record.previews[0].id);
+  const preview = record.previews.find((item) => item.id === previewId) ?? record.previews[0];
+  const category = publicationDirectories(record)[0]?.path.split(" / ").at(-1);
   return (
-    <div className="page-tag-block">
-      <h4>页级标签</h4>
-      <div className="tag-chips">
-        {chips.map((tag) => (
-          <span className={`tag-chip ${originClass(tag.origin)}`} key={tag.id}>
-            {tag.name}
-          </span>
-        ))}
+    <div className="publication-preview-panel">
+      <div className="publication-preview-tools">
+        <div className="publication-preview-switch" role="group" aria-label="预览样式">
+          <button type="button" aria-pressed={view === "cover"} onClick={() => setView("cover")}>封面预览</button>
+          <button type="button" aria-pressed={view === "article"} onClick={() => setView("article")}>详情预览</button>
+        </div>
+        {record.previews.length > 1 ? (
+          <select aria-label="切换回传预览" value={preview.id} onChange={(e) => setPreviewId(e.target.value)}>
+            {record.previews.map((item, index) => (
+              <option key={item.id} value={item.id}>预览 {index + 1}</option>
+            ))}
+          </select>
+        ) : null}
+      </div>
+      <div className="publication-preview-phone">
+        <div className="publication-phone-header">瑞医空间</div>
+        <div className="publication-phone-scroll" key={`${preview.id}-${view}`} tabIndex={0} role="region" aria-label={view === "cover" ? "封面预览内容" : "详情预览内容"}>
+          {view === "cover" ? (
+            <div className="publication-phone-feed">
+              {category ? <p className="publication-feed-category">{category}</p> : null}
+              <article className="publication-feed-card">
+                <AssetImage src={record.cover || record.thumbnail} alt="发布封面" />
+                <div>
+                  <h4>{record.title}</h4>
+                  {record.summary ? <p>{record.summary}</p> : null}
+                  <PublicationByline record={record} version={version} />
+                </div>
+                <button type="button" onClick={() => setView("article")}>查看详情 <ChevronRight size={14} /></button>
+              </article>
+            </div>
+          ) : <PublicationArticle record={record} version={version} state={state} />}
+        </div>
       </div>
     </div>
   );
+}
+
+function PublicationByline({ record, version }: { record: Publication; version?: Version }) {
+  const author = record.author ?? version?.author;
+  const date = record.articleDate ?? version?.sourcePublished;
+  if (!author && !date) return null;
+  return (
+    <p className="publication-byline">
+      {author ? <span>{author}</span> : null}
+      {date ? <time dateTime={date}>{date}</time> : null}
+    </p>
+  );
+}
+
+function PublicationArticle({ record, version, state }: {
+  record: Publication;
+  version?: Version;
+  state: ReturnType<typeof useCMS>["state"];
+}) {
+  const chips = tagChips(version?.tags ?? [], state);
+  const isVideo = version?.kind === "视频";
+  return (
+    <article className="publication-article">
+      <h2>{record.title}</h2>
+      <PublicationByline record={record} version={version} />
+      {chips.length ? (
+        <div className="tag-chips">
+          {chips.map((chip) => <span className="tag-chip" key={chip.id}>{chip.name}</span>)}
+        </div>
+      ) : null}
+      {record.summary ? <p>{record.summary}</p> : null}
+      {isVideo ? (
+        <PublicationVideo version={version} cover={record.cover} />
+      ) : (
+        <AssetImage className="publication-article-visual" src={version?.kind === "图片"
+          ? (version.fileKey ? `local:${version.fileKey}` : version.fileUrl || record.cover)
+          : record.cover || record.thumbnail} alt="发布内容配图" />
+      )}
+      {version?.videos?.map((video) => <VideoPreview key={video.fileKey} video={video} />)}
+      {version?.content.map((text, index) => <p key={index}>{text}</p>)}
+      {version && paginated(version) && !version.content.length ? <PageCanvas version={version} page={1} /> : null}
+    </article>
+  );
+}
+
+function PublicationVideo({ version, cover }: { version: Version; cover?: string }) {
+  const [source, setSource] = useState("");
+  useEffect(() => {
+    if (!version.fileKey) return;
+    let active = true;
+    let url = "";
+    void loadBlob(version.fileKey)
+      .then((blob) => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setSource(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [version.fileKey]);
+  const src = version.fileKey ? source : version.fileUrl;
+  return src ? (
+    <video className="publication-article-visual" src={src} controls playsInline preload="metadata" controlsList="nodownload" aria-label="发布视频" />
+  ) : <AssetImage className="publication-article-visual" src={cover} alt="视频封面" />;
 }
 
 function PublicationSnapshot({
@@ -1721,7 +1709,11 @@ function PublicationSnapshot({
             </span>
             <span>
               <small>作者</small>
-              <b>{record.author || "—"}</b>
+              <b>{(record.author ?? v?.author) || "—"}</b>
+            </span>
+            <span>
+              <small>发表时间</small>
+              <b>{(record.articleDate ?? v?.sourcePublished) || "—"}</b>
             </span>
             {record.actualAt ? (
               <span>
@@ -1731,24 +1723,14 @@ function PublicationSnapshot({
             ) : null}
           </div>
         </div>
-        {chips.length || tags.some((b) => b.page) ? (
+        {chips.length ? (
           <div className="snapshot-meta-tags">
-            {chips.length ? (
-              <>
-                <h4>材料标签</h4>
-                <span className="tag-chips">
-                  {chips.map((c) => (
-                    <span
-                      className={`tag-chip ${originClass(c.origin)}`}
-                      key={c.id}
-                    >
-                      {c.name}
-                    </span>
-                  ))}
-                </span>
-              </>
-            ) : null}
-            <PageTagBlock tags={tags} state={state} />
+            <h4>材料标签</h4>
+            <span className="tag-chips">
+              {chips.map((c) => (
+                <span className={`tag-chip ${originClass(c.origin)}`} key={c.id}>{c.name}</span>
+              ))}
+            </span>
           </div>
         ) : null}
       </div>
@@ -1809,7 +1791,7 @@ export function PublicationPreview({ id }: { id: string }) {
     return (
       <Empty
         title="此链接已更新"
-        description="请从发布详情打开最新的链接。"
+        description="请在发布详情中查看最新预览或扫描二维码。"
         action={
           <Button onClick={() => go(`publishing?open=${p.id}`)}>
             查看发布详情
@@ -1835,20 +1817,7 @@ export function PublicationPreview({ id }: { id: string }) {
         瑞医空间 · 原型演示{port ? ` · ${port}` : ""}
         {published ? " · 实际发布页" : " · 预览页"}
       </div>
-      <article>
-        <AssetImage src={p.cover} alt="发布封面" />
-        <h1>{p.title}</h1>
-        <p className="muted">
-          {p.cmsCode} · V{p.version}.0
-        </p>
-        <PublicationDirectoryList directories={publicationDirectories(p)} />
-        {p.actualAt && published ? (
-          <p className="muted">实际发布时间：{dateLabel(p.actualAt)}</p>
-        ) : null}
-        {v?.content.map((text, i) => (
-          <p key={i}>{text}</p>
-        ))}
-      </article>
+      <PublicationArticle record={p} version={v} state={state} />
     </div>
   );
 }

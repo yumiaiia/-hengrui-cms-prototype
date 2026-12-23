@@ -139,7 +139,6 @@ export function publicationProblems(asset: Asset, v: Version) {
     expiryStatus(v) === "已过期" && "内容已过期，请先更新有效期",
     asset.lifecycle !== "正常" && "内容已作废",
     (v.process !== "完成" || fileParsingFailed(v)) && "请先完成文件解析",
-    v.approval.mode === "pending" && "请先补充审批信息",
     v.tagStatus === "打标中" && "标签识别尚未完成",
     v.tagStatus === "待打标" && "请先完成标签识别",
   ].filter(Boolean) as string[];

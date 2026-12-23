@@ -16,6 +16,8 @@ export interface ReleaseInput {
   summary: string;
   cover: string;
   thumbnail: string;
+  author: string;
+  articleDate: string;
   directoryIds?: string[];
   needsQuestionnaire: boolean;
 }
@@ -28,6 +30,8 @@ export function releaseInput(asset: State["assets"][number]): ReleaseInput {
     summary: v.summary,
     cover: v.cover || v.thumbnail || "",
     thumbnail: v.thumbnail || v.cover || "",
+    author: v.author || "",
+    articleDate: v.sourcePublished?.slice(0, 10) || "",
     needsQuestionnaire: false,
   };
 }
@@ -48,6 +52,7 @@ export interface ReleasePayload {
   content_title: string;
   create_by: string;
   author: string;
+  article_date: string;
   approval_code: string;
   tags: string[];
   publish_time: string;
@@ -73,7 +78,8 @@ export function releasePayload(
     version: input.version,
     content_title: input.title,
     create_by: assetOwnerDepartment(state, asset.ownerId),
-    author: v.author || "",
+    author: input.author.trim(),
+    article_date: input.articleDate,
     approval_code: v.approval.snapshot?.number || "",
     tags: v.tags
       .filter((b) => !b.page)
@@ -186,11 +192,12 @@ export function saveReleaseBatch(
       summary: input.summary,
       cover: input.cover,
       thumbnail: input.thumbnail,
-      snapshot: structuredClone(v),
+      snapshot: structuredClone({ ...v, tags: v.tags.filter((b) => !b.page) }),
       submittedBy: actor!.id,
       directories: directoriesFor(input).map((id) => ({ id, path: catalogPathById(id) })),
       needsQuestionnaire: input.needsQuestionnaire,
-      author: v.author,
+      author: input.author.trim(),
+      articleDate: input.articleDate,
       createBy: assetOwnerDepartment(
         state,
         state.assets.find((a) => a.id === input.assetId)!.ownerId,
