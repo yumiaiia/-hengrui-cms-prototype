@@ -4931,6 +4931,50 @@ tr:focus-within .def-set,
   align-items: baseline;
   gap: 8px;
 }
+.publication-history {
+  margin: 0 0 20px;
+  border: 1px solid #e6eaf1;
+  border-radius: 8px;
+}
+.publication-history summary {
+  cursor: pointer;
+  padding: 11px 13px;
+  color: #33445c;
+  font-size: 13px;
+  font-weight: 600;
+}
+.publication-history summary span {
+  margin-left: 6px;
+  color: #5a6577;
+  font-size: 11px;
+  font-weight: 400;
+}
+.publication-history ol {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.publication-history > ol > li {
+  padding: 12px;
+  border-top: 1px solid #e6eaf1;
+}
+.publication-history > ol > li header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.publication-history > ol > li > p {
+  margin: 5px 0 9px;
+  font-size: 12px;
+}
+.publication-history > ol > li > .btn {
+  margin-top: 6px;
+}
+.publication-scan > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .pub-detail-section-heading + .pub-timeline {
   margin-top: 10px;
 }

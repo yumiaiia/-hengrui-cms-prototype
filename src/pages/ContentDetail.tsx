@@ -269,7 +269,7 @@ export default function ContentDetail({ id }: { id: string }) {
           <Button variant="ghost" onClick={() => go(`publishing?asset=${id}`)}>
             发布记录
             <PhaseTwoNote />（
-            {(state.publications || []).filter((p) => p.assetId === id).length}
+            {(state.publications || []).filter((p) => p.assetId === id).reduce((count, p) => count + 1 + (p.history?.length ?? 0), 0)}
             ）
           </Button>
           <Button

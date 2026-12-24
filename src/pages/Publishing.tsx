@@ -29,6 +29,7 @@ import {
   uid,
   type Binding,
   type Publication,
+  type PublicationSubmission,
   type Version,
 } from "../model";
 import { matchesTags, paginated, publicationProblems } from "../workflow";
@@ -37,8 +38,12 @@ import {
   releaseInput,
   saveReleaseBatch,
   comparePublicationOrder,
-  publicationAttempt,
+  findPublicationRecord,
+  markPublicationOnline,
+  onlinePublication,
   publicationDirectories,
+  publicationSubmissions,
+  resolvePublicationPreview,
   publicationVersionNotice,
   type ReleaseInput,
 } from "../publication";
@@ -119,6 +124,10 @@ function tagChips(tags: Binding[], state: ReturnType<typeof useCMS>["state"]) {
       return name ? [{ id: b.tagId, name, origin: b.origin }] : [];
     });
 }
+function matchesPublicationStatus(record: Publication, status: string) {
+  return status === "已发布" ? !!onlinePublication(record) : record.status === status;
+}
+
 interface Props {
   embedded?: boolean;
   initialAssetIds?: string[];
@@ -164,7 +173,6 @@ export default function Publishing({
   const [sharedDirectoryIds, setSharedDirectoryIds] = useState<string[]>([]);
   const [dirTarget, setDirTarget] = useState("");
   const [activeId, setActiveId] = useState(startingIds[0] || "");
-  const [replacesId, setReplacesId] = useState("");
   const [planned, setPlanned] = useState("");
   const [error, setError] = useState("");
   const [qr, setQr] = useState("");
@@ -173,23 +181,20 @@ export default function Publishing({
   const [pickerSource, setPickerSource] = useState("");
   const [pickerTags, setPickerTags] = useState<string[]>([]);
   const [onlyReady, setOnlyReady] = useState(false);
-  const [snapshotId, setSnapshotId] = useState("");
+  const [snapshotRecord, setSnapshotRecord] = useState<PublicationSubmission>();
   const filterAsset = assetFilter || (!embedded ? params.get("asset") : "");
   const publications = (state.publications || []).filter(
     (p) =>
       assets.some((a) => a.id === p.assetId) &&
       (!filterAsset || p.assetId === filterAsset),
   );
-  const detail =
-    publications.find((p) => p.id === selected) ||
-    (state.publications || []).find(
-      (p) => p.id === selected && assets.some((a) => a.id === p.assetId),
-    );
+  const detail = findPublicationRecord(publications, selected);
+  const live = detail ? onlinePublication(detail) : undefined;
+  const liveIsPrevious = !!live && live !== detail;
   const detailAsset = assets.find((a) => a.id === detail?.assetId);
   const detailVersion = detail?.snapshot ?? detailAsset?.versions.find((v) => v.number === detail?.version);
-  const cancelAction = detail?.status === "待发布" ? "取消排期" : detail?.status === "已发布" ? "取消发布" : null;
+  const cancelAction = detail?.status === "待发布" ? "取消排期" : live && live === detail ? "取消发布" : null;
   const detailCancelled = detail?.status === "已取消排期" || detail?.status === "已取消发布";
-  const snapshotRecord = publications.find((p) => p.id === snapshotId);
   const active = inputs.find((i) => i.assetId === activeId) || inputs[0];
   const detailDirectories = detail ? publicationDirectories(detail) : [];
   const activeTags = assets.find((a) => a.id === active?.assetId)
@@ -219,7 +224,7 @@ export default function Publishing({
     (!directoryFilter || publicationDirectories(p).some(({ path }) => path === directoryFilter)),
   );
   const rows = matches
-    .filter((p) => !status || p.status === status)
+    .filter((p) => !status || matchesPublicationStatus(p, status))
     .sort((a, b) => comparePublicationOrder(a, b, status === "待发布"));
   const [page, setPage] = useState(1);
   const pagedRows = rows.slice((page - 1) * 8, page * 8);
@@ -230,7 +235,6 @@ export default function Publishing({
   }
   function start(record?: Publication) {
     const a = record ? assets.find((a) => a.id === record.assetId) : undefined;
-    setReplacesId(record ? record.id : "");
     // 再次发布始终带入该内容的最新版本。
     if (record && a) {
       const input = releaseInput(a);
@@ -282,7 +286,6 @@ export default function Publishing({
             inputs,
             date,
             sharedDirectoryIds,
-            replacesId || undefined,
           );
         },
         {
@@ -301,28 +304,33 @@ export default function Publishing({
       setError(e instanceof Error ? e.message : "提交失败，请重试。");
     }
   }
-  function cancelRelease() {
-    if (!detail || !cancelAction) return;
-    const scope = detailDirectories.length > 1 ? `（全部 ${detailDirectories.length} 个目录）` : "";
-    if (!window.confirm(`确定${cancelAction}${scope}？`)) return;
+  function cancelRelease(target: PublicationSubmission, action: "取消排期" | "取消发布") {
+    if (!detail) return;
+    const count = publicationDirectories(target).length;
+    const scope = count > 1 ? `（全部 ${count} 个目录）` : "";
+    if (!window.confirm(`确定${action}${scope}？`)) return;
     const ok = update(
       (s) => {
-        const p = s.publications!.find((p) => p.id === detail.id)!;
-        p.status = cancelAction === "取消排期" ? "已取消排期" : "已取消发布";
-        p.updatedAt = now();
+        const record = s.publications!.find((p) => p.id === detail.id)!;
+        const entry = action === "取消发布" ? onlinePublication(record) : record;
+        if (!entry || entry.id !== target.id || entry.revision !== target.revision) return;
+        entry.status = action === "取消排期" ? "已取消排期" : "已取消发布";
+        entry.updatedAt = now();
+        record.updatedAt = entry.updatedAt;
       },
-      { action: cancelAction, object: `${detail.title}${scope}` },
+      { action, object: `${target.title}${scope}` },
       "publish",
     );
     if (ok) {
       setPage(1);
-      toast(`已${cancelAction}。`);
+      toast(`已${action}。`);
     }
   }
   function feedback(kind: "preview" | "preview3" | "published" | "failed") {
     if (!detail || !can("publish")) return;
     const ok = update((s) => {
       const p = s.publications!.find((p) => p.id === detail.id)!;
+      if (p.revision !== detail.revision) return;
       p.updatedAt = now();
       p.error = undefined;
       if (kind === "preview" || kind === "preview3") {
@@ -339,9 +347,7 @@ export default function Publishing({
           ];
         if (p.status === "发布失败") p.status = "待发布";
       } else if (kind === "published") {
-        p.status = "已发布";
-        p.actualAt = now();
-        p.actualUrl = `${location.origin}/#/publication-preview/${p.id}?published=1&revision=${p.revision}`;
+        markPublicationOnline(p, p.updatedAt, `${location.origin}/#/publication-preview/${p.id}?published=1`);
       } else {
         p.status = "发布失败";
         p.error = "下游反馈：封面资源获取失败，请核对后重新提交。";
@@ -367,7 +373,7 @@ export default function Publishing({
               <span>
                 {s === "全部"
                   ? matches.length
-                  : matches.filter((p) => p.status === s).length}
+                  : matches.filter((p) => matchesPublicationStatus(p, s)).length}
               </span>
             </button>
           ))}
@@ -423,7 +429,8 @@ export default function Publishing({
             <tbody>
               {pagedRows.map((p) => {
                 const a = assets.find((a) => a.id === p.assetId)!;
-                const attempt = publicationAttempt(p, state);
+                const online = onlinePublication(p);
+                const actualAt = online?.actualAt ?? p.actualAt;
                 const directories = publicationDirectories(p);
                 const chips = tagChips(
                   a.versions.find((v) => v.number === p.version)?.tags || [],
@@ -435,14 +442,14 @@ export default function Publishing({
                       <button
                         className="title-link"
                         title="查看发布快照"
-                        onClick={() => setSnapshotId(p.id)}
+                        onClick={() => setSnapshotRecord(p)}
                       >
                         {p.title}
                       </button>
                       <small className="row-secondary">
                         {p.cmsCode || `${a.code}_${p.version}`} · V{p.version}.0
-                        {attempt > 1 ? (
-                          <span className="pub-attempt">第 {attempt} 次提交</span>
+                        {p.history?.length ? (
+                          <span className="pub-attempt">第 {p.history.length + 1} 次提交</span>
                         ) : null}
                         {p.version !== a.current ? (
                           <span className="version-notice-small">
@@ -476,6 +483,7 @@ export default function Publishing({
                     </td>
                     <td>
                       <Badge>{p.status}</Badge>
+                      {online && online !== p ? <small className="pub-status-hint">V{online.version}.0 仍在线</small> : null}
                       {p.status === "发布失败" && p.error ? (
                         <small className="pub-status-hint" title={p.error}>
                           {p.error}
@@ -489,15 +497,15 @@ export default function Publishing({
                         <b>{p.plannedAt ? dateLabel(p.plannedAt) : "未设置"}</b>
                       </span>
                       <span
-                        className={`pub-time-row ${p.actualAt ? "done" : ""}`}
+                        className={`pub-time-row ${actualAt ? "done" : ""}`}
                       >
-                        {p.actualAt ? (
+                        {actualAt ? (
                           <CheckCircle2 size={13} />
                         ) : (
                           <CircleDashed size={13} />
                         )}
                         <small>实际发布</small>
-                        <b>{p.actualAt ? dateLabel(p.actualAt) : "待回传"}</b>
+                        <b>{actualAt ? dateLabel(actualAt) : "待回传"}</b>
                       </span>
                     </td>
                     <td>
@@ -516,8 +524,8 @@ export default function Publishing({
                       ) : (
                         <small className="muted">预览待回传</small>
                       )}
-                      {p.status === "已发布" && p.actualUrl ? (
-                        <button className="text-link" onClick={() => setQr(p.actualUrl!)}>
+                      {online?.actualUrl ? (
+                        <button className="text-link" onClick={() => setQr(online.actualUrl!)}>
                           发布二维码 <QrCode size={13} />
                         </button>
                       ) : null}
@@ -595,13 +603,13 @@ export default function Publishing({
           }}
           footer={
             <>
-              <Button onClick={() => setSnapshotId(detail.id)}>
+              <Button onClick={() => setSnapshotRecord(detail)}>
                 查看发布快照
               </Button>
               {can("publish") ? (
                 <>
                   {cancelAction ? (
-                    <Button variant="danger" onClick={cancelRelease}>{cancelAction}</Button>
+                    <Button variant="danger" onClick={() => cancelRelease(detail, cancelAction)}>{cancelAction}</Button>
                   ) : null}
                   <Button variant="primary" onClick={() => start(detail)}>
                     再次发布
@@ -616,9 +624,7 @@ export default function Publishing({
             <h2>{detail.title}</h2>
             <p>
               {detail.cmsCode} · V{detail.version}.0
-              {publicationAttempt(detail, state) > 1
-                ? ` · 第 ${publicationAttempt(detail, state)} 次提交`
-                : ""}
+              {detail.history?.length ? ` · 第 ${detail.history.length + 1} 次提交` : ""}
             </p>
           </div>
           {detailAsset &&
@@ -627,16 +633,8 @@ export default function Publishing({
               {publicationVersionNotice(detail, detailAsset.current)}
             </div>
           ) : null}
-          {detail.replacesId ? (
-            <p className="muted">
-              由再次发布创建 ·{" "}
-              <button
-                className="text-link"
-                onClick={() => setSelected(detail.replacesId!)}
-              >
-                查看原发布记录
-              </button>
-            </p>
+          {liveIsPrevious ? (
+            <div className="inline-info">V{live.version}.0 仍在线，本次提交发布成功后才会替换。</div>
           ) : null}
           <dl className="pub-key-info">
             <div>
@@ -659,6 +657,26 @@ export default function Publishing({
             </div>
             <PublicationDirectoryDisclosure key={detail.id} directories={detailDirectories} layout="detail" />
           </section>
+          {detail.history?.length ? (
+            <details className="publication-history" key={detail.id}>
+              <summary>提交历史 <span>{detail.history.length + 1} 次</span></summary>
+              <ol>
+                {publicationSubmissions(detail).map((entry, index, all) => (
+                  <li key={`${entry.id}-${entry.revision}`}>
+                    <header>
+                      <strong>第 {all.length - index} 次 · V{entry.version}.0</strong>
+                      <Badge tone={entry === live ? "green" : undefined}>
+                        {entry === live ? "当前在线" : index && entry.status === "待发布" ? "排期已替换" : index && entry.status === "已发布" ? "曾发布" : entry.status}
+                      </Badge>
+                    </header>
+                    <p className="muted">提交 {dateLabel(entry.submittedAt || entry.createdAt)} · 拟发布 {entry.plannedAt ? dateLabel(entry.plannedAt) : "未设置"}</p>
+                    <PublicationDirectoryDisclosure directories={publicationDirectories(entry)} layout="detail" />
+                    <Button variant="ghost" onClick={() => setSnapshotRecord(entry)}>查看本次快照</Button>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          ) : null}
           <div className="section-heading pub-detail-section-heading">
             <h3>发布进度</h3>
           </div>
@@ -740,16 +758,22 @@ export default function Publishing({
             <p className="preview-awaiting">{detailCancelled ? "没有预览" : "预览尚未回传"}</p>
           )}
           <div className="section-heading"><h3>正式发布</h3></div>
-          {detail.status === "已发布" && detail.actualUrl ? (
+          {live ? (
             <div className="publication-scan">
-              <QRCodeSVG value={detail.actualUrl} size={132} marginSize={2} title="正式发布二维码" />
+              {live.actualUrl ? <QRCodeSVG value={live.actualUrl} size={132} marginSize={2} title="正式发布二维码" /> : null}
               <div>
-                <strong>扫码查看发布内容</strong>
-                {detail.actualAt ? <small>{dateLabel(detail.actualAt)} 正式发布</small> : null}
+                <strong>V{live.version}.0 当前在线</strong>
+                {live.actualAt ? <small>{dateLabel(live.actualAt)} 正式发布</small> : null}
+                {liveIsPrevious ? (
+                  <>
+                    <small>{publicationDirectories(live).map(({ path }) => path).join("、")}</small>
+                    {can("publish") ? <Button variant="ghost" onClick={() => cancelRelease(live, "取消发布")}>取消当前上线</Button> : null}
+                  </>
+                ) : null}
               </div>
             </div>
           ) : (
-            <p className="preview-awaiting">{detailCancelled ? "—" : "待回传"}</p>
+            <p className="preview-awaiting">{detailCancelled ? "未上线" : "待回传"}</p>
           )}
           <div className="section-heading">
             <h3>发布快照</h3>
@@ -786,7 +810,7 @@ export default function Publishing({
               })()}
               <Button
                 variant="ghost"
-                onClick={() => setSnapshotId(detail.id)}
+                onClick={() => setSnapshotRecord(detail)}
               >
                 查看完整快照
               </Button>
@@ -872,10 +896,8 @@ export default function Publishing({
               <b>2</b>目录、信息与排期
             </button>
           </div>
-          {replacesId ? (
-            <div className="inline-info">
-              本次将新建发布记录；原记录的版本、回传信息和发布状态会保留。
-            </div>
+          {step === 2 && inputs.some((input) => state.publications?.some((p) => p.assetId === input.assetId)) ? (
+            <div className="inline-info">再次提交会更新原记录，旧提交保留在详情中；已上线内容将在新提交发布成功后替换。</div>
           ) : null}
           {step === 1 ? (
             <>
@@ -1427,7 +1449,7 @@ export default function Publishing({
         />
       ) : null}
       {snapshotRecord ? (
-        <PublicationSnapshot record={snapshotRecord} onClose={() => setSnapshotId("")} />
+        <PublicationSnapshot key={`${snapshotRecord.id}-${snapshotRecord.revision}`} record={snapshotRecord} onClose={() => setSnapshotRecord(undefined)} />
       ) : null}
       {qr ? (
         <Dialog title="发布二维码" onClose={() => setQr("")}>
@@ -1659,7 +1681,6 @@ function PublicationSnapshot({
   const [pageCount, setPageCount] = useState(v?.pages || 0);
   const tags = v?.tags || [];
   const chips = tagChips(tags, state);
-  const attempt = publicationAttempt(record, state);
   return (
     <Dialog
       wide
@@ -1678,7 +1699,6 @@ function PublicationSnapshot({
           <strong>{record.title}</strong>
           <small>
             {record.cmsCode} · V{record.version}.0
-            {attempt > 1 ? ` · 第 ${attempt} 次提交` : ""}
           </small>
           <div className="snapshot-meta-facts">
             <span>
@@ -1778,32 +1798,16 @@ function PublicationSnapshot({
 
 export function PublicationPreview({ id }: { id: string }) {
   const { state, assets } = useCMS();
-  const p = state.publications?.find(
-    (p) => p.id === id && assets.some((a) => a.id === p.assetId),
-  );
+  const record = findPublicationRecord(state.publications ?? [], id);
+  const asset = assets.find((a) => a.id === record?.assetId);
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const revision = params.get("revision");
   const published = params.has("published");
   const port = params.get("port") || "";
-  if (!p) return <Empty title="链接不存在或无权访问" />;
-  if (published && p.status !== "已发布") return <Empty title="此内容未发布或已下架" />;
-  if (revision && Number(revision) !== p.revision)
-    return (
-      <Empty
-        title="此链接已更新"
-        description="请在发布详情中查看最新预览或扫描二维码。"
-        action={
-          <Button onClick={() => go(`publishing?open=${p.id}`)}>
-            查看发布详情
-          </Button>
-        }
-      />
-    );
-  const v =
-    p.snapshot ||
-    assets
-      .find((a) => a.id === p.assetId)
-      ?.versions.find((v) => v.number === p.version);
+  if (!record || !asset) return <Empty title="链接不存在或无权访问" />;
+  const p = resolvePublicationPreview(record, id, revision, published);
+  if (!p) return <Empty title={published ? "此内容未发布或已下架" : "预览已失效"} />;
+  const v = p.snapshot || asset.versions.find((v) => v.number === p.version);
   return (
     <div className="publication-preview-page">
       <button

@@ -5,6 +5,7 @@ import {
   uid,
   visibleFor,
   type Publication,
+  type PublicationSubmission,
   type State,
 } from "./model";
 import { publicationProblems } from "./workflow";
@@ -125,14 +126,56 @@ export function comparePublicationOrder(a: Publication, b: Publication, bySchedu
   return submissionTime(b).localeCompare(submissionTime(a));
 }
 
-export function publicationAttempt(p: Publication, state: State) {
-  const directoryKey = (record: Publication) =>
-    publicationDirectories(record).map(({ id, path }) => id || path).sort().join("|");
-  const key = directoryKey(p);
-  const peers = (state.publications || [])
-    .filter((o) => o.assetId === p.assetId && o.version === p.version && directoryKey(o) === key)
-    .sort((a, b) => submissionTime(a).localeCompare(submissionTime(b)));
-  return peers.findIndex((o) => o.id === p.id) + 1;
+export function publicationSubmissions(record: Publication): PublicationSubmission[] {
+  return [record, ...(record.history ?? [])];
+}
+
+export function findPublicationRecord(records: Publication[], id: string) {
+  return records.find((record) => record.id === id || record.history?.some((entry) => entry.id === id));
+}
+
+export function onlinePublication(record: Publication) {
+  let latest: PublicationSubmission | undefined;
+  for (const entry of publicationSubmissions(record)) {
+    if (entry.status !== "已发布" && entry.status !== "已取消发布") continue;
+    if (!latest || (entry.actualAt || entry.updatedAt) > (latest.actualAt || latest.updatedAt)) latest = entry;
+  }
+  return latest?.status === "已发布" ? latest : undefined;
+}
+
+export function preparePublicationHistory(state: State): State {
+  const records = state.publications ?? [];
+  const groups = new Map<string, Publication[]>();
+  for (const record of records) {
+    const group = groups.get(record.assetId);
+    if (group) group.push(record);
+    else groups.set(record.assetId, [record]);
+  }
+  if (groups.size === records.length) return state;
+  return {
+    ...state,
+    publications: [...groups.values()].map((group) => {
+      if (group.length === 1) return group[0];
+      const [latest, ...older] = group.sort((a, b) => comparePublicationOrder(a, b, false));
+      const history = [...(latest.history ?? []), ...older.flatMap(({ history, ...entry }) => [entry, ...(history ?? [])])];
+      history.sort((a, b) => submissionTime(b).localeCompare(submissionTime(a)));
+      return { ...latest, history };
+    }),
+  };
+}
+
+export function markPublicationOnline(record: Publication, at: string, url: string) {
+  record.actualUrl = onlinePublication(record)?.actualUrl || url;
+  record.status = "已发布";
+  record.actualAt = at;
+}
+
+export function resolvePublicationPreview(record: Publication, id: string, revision: string | null, published: boolean) {
+  const submissions = publicationSubmissions(record);
+  if (published) {
+    return submissions.some((entry) => entry.id === id && entry.actualUrl) ? onlinePublication(record) : undefined;
+  }
+  return submissions.find((entry) => entry.id === id && (!revision || entry.revision === Number(revision)));
 }
 // Validate the whole selection before writing any record: no partial batch submission.
 export function saveReleaseBatch(
@@ -140,7 +183,6 @@ export function saveReleaseBatch(
   inputs: ReleaseInput[],
   plannedAt: string,
   sharedDirectoryIds: string[],
-  replacesId?: string,
 ) {
   const actor = state.users.find((u) => u.id === state.userId);
   const role = state.roles.find((r) => r.id === actor?.roleId);
@@ -182,9 +224,18 @@ export function saveReleaseBatch(
     return { input, v };
   });
   const submittedAt = now();
-  const records = checked.map(
-    ({ input, v }): Publication => ({
-      id: uid("publication"),
+  const previous = preparePublicationHistory(state).publications ?? [];
+  const byAsset = new Map(previous.map((record) => [record.assetId, record]));
+  const records = checked.map(({ input, v }): Publication => {
+    const existing = byAsset.get(input.assetId);
+    const history: PublicationSubmission[] = [];
+    if (existing) {
+      const { history: older, ...prior } = existing;
+      history.push(prior, ...(older ?? []));
+      byAsset.delete(input.assetId);
+    }
+    return {
+      id: existing?.id ?? uid("publication"),
       assetId: input.assetId,
       version: input.version,
       cmsCode: cmsCode(input.assetId, input.version, state),
@@ -210,12 +261,11 @@ export function saveReleaseBatch(
       submittedAt,
       createdAt: submittedAt,
       updatedAt: submittedAt,
-      revision: 1,
-      replacesId,
+      revision: (existing?.revision ?? 0) + 1,
       previews: [],
-    }),
-  );
-  state.publications ||= [];
-  state.publications.unshift(...records);
+      history,
+    };
+  });
+  state.publications = [...records, ...byAsset.values()];
   return records.map((p) => p.id);
 }

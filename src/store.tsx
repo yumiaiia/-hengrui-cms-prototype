@@ -24,6 +24,7 @@ import {
 import { seedState } from "./seed";
 import { migrateState, prepareHierarchy } from "./migration";
 import { prepareWorkspace } from "./workflow";
+import { preparePublicationHistory } from "./publication";
 import { availableTag } from "./taxonomy";
 import { matchingResult } from "./tagMatching";
 import {
@@ -59,7 +60,7 @@ interface API {
 const Context = createContext<API | null>(null);
 let loadFailure = "";
 function preparePersisted(value: unknown) {
-  return prepareReview(
+  return preparePublicationHistory(prepareReview(
     prepareFileProcessing(
       prepareCollection(
         prepareSimplification(
@@ -71,7 +72,7 @@ function preparePersisted(value: unknown) {
         ),
       ),
     ),
-  );
+  ));
 }
 function initial() {
   loadFailure = "";

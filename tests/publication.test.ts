@@ -5,7 +5,12 @@ import { current } from "../src/model";
 import { prepareWorkspace } from "../src/workflow";
 import {
   comparePublicationOrder,
+  findPublicationRecord,
+  markPublicationOnline,
+  onlinePublication,
+  preparePublicationHistory,
   publicationDirectories,
+  resolvePublicationPreview,
   releaseInput,
   releasePayload,
   saveReleaseBatch,
@@ -86,44 +91,55 @@ describe("批量发布与版本快照", () => {
     inputs[1].thumbnail = inputs[1].cover;
     expect(saveReleaseBatch(s, inputs, future(), ["1"])).toHaveLength(2);
   });
-  it("同一版本可多次提交发布，未选目录整批拦截", () => {
+  it("同一内容重复提交更新同一记录，保留历次排期、目录和快照", () => {
     const { s, a } = workspace();
-    const first = saveReleaseBatch(s, [releaseInput(a)], future(), ["1"])[0];
-    const second = saveReleaseBatch(s, [releaseInput(a)], future(), ["2"])[0];
-    expect(second).not.toBe(first);
-    expect(
-      s.publications!.filter(
-        (p) => p.assetId === a.id && p.version === current(a).number,
-      ),
-    ).toHaveLength(2);
-    expect(
-      publicationDirectories(s.publications!.find((p) => p.id === first)!)[0].path,
-    ).toBeTruthy();
-    expect(() =>
-      saveReleaseBatch(s, [releaseInput(a)], future(), []),
-    ).toThrow("发布目录");
-  });
-  it("内容更新不改变历史发布快照、预览与状态，新发布另建记录", () => {
-    const { s, a } = workspace();
-    const old = s.publications!.find(
-      (p) => p.id === "publication-version-example",
-    )!;
-    const saved = structuredClone(old);
-    const id = saveReleaseBatch(
-      s,
-      [releaseInput(a)],
-      future(),
-      ["1"],
-      old.id,
-    )[0];
+    const firstTime = future();
+    const first = saveReleaseBatch(s, [releaseInput(a)], firstTime, ["1"])[0];
+    const original = structuredClone(s.publications![0].snapshot);
     current(a).content[0] = "再次修改正文";
-    current(a).tags = [];
-    expect(old).toEqual(saved);
-    expect(
-      s.publications!.find((p) => p.id === id)?.snapshot?.content[0],
-    ).not.toBe("再次修改正文");
-    expect(s.publications!.find((p) => p.id === id)?.replacesId).toBe(old.id);
-    expect(publicationVersionNotice(old, a.current)).toContain("最新版本");
+    const second = saveReleaseBatch(s, [releaseInput(a)], future(), ["2"])[0];
+    expect(second).toBe(first);
+    expect(s.publications!.filter((p) => p.assetId === a.id)).toHaveLength(1);
+    const record = s.publications![0];
+    expect(record.history?.[0]).toMatchObject({ plannedAt: firstTime, snapshot: original });
+    expect(publicationDirectories(record.history![0]).map(({ id }) => id)).toEqual(["1"]);
+    expect(publicationDirectories(record).map(({ id }) => id)).toEqual(["2"]);
+    expect(publicationVersionNotice(record.history![1], a.current)).toContain("最新版本");
+    expect(() => saveReleaseBatch(s, [releaseInput(a)], future(), [])).toThrow("发布目录");
+  });
+  it("待发布、失败和取消排期都不影响旧版，成功后同一个扫码入口指向新版", () => {
+    const { s, a } = workspace();
+    const old = s.publications!.find((p) => p.id === "publication-version-example")!;
+    markPublicationOnline(old, "2026-12-01T00:00:00Z", "/online-old");
+    const [id] = saveReleaseBatch(s, [releaseInput(a)], future(), ["1"]);
+    const record = s.publications![0];
+    expect(resolvePublicationPreview(record, id, "1", false)?.version).toBe(old.version);
+    for (const status of ["待发布", "发布失败", "已取消排期"] as const) {
+      record.status = status;
+      expect(resolvePublicationPreview(record, id, "1", true)?.version).toBe(old.version);
+    }
+    markPublicationOnline(record, "2026-12-02T00:00:00Z", "/online-new");
+    expect(onlinePublication(record)).toBe(record);
+    expect(record.actualUrl).toBe("/online-old");
+    expect(resolvePublicationPreview(record, id, "1", true)?.version).toBe(a.current);
+    record.status = "已取消发布";
+    expect(onlinePublication(record)).toBeUndefined();
+    expect(resolvePublicationPreview(record, id, "1", true)).toBeUndefined();
+  });
+  it("合并现存重复记录，不丢历史或旧扫码入口", () => {
+    const { s, a } = workspace();
+    const old = s.publications!.find((p) => p.id === "publication-version-example")!;
+    old.submittedAt = "2026-11-01T00:00:00Z";
+    markPublicationOnline(old, "2026-11-01T10:00:00Z", "/old-qr");
+    const latest = { ...old, id: "legacy-latest", submittedAt: "2026-12-01T00:00:00Z", status: "待发布" as const, actualUrl: undefined, actualAt: undefined };
+    s.publications!.push(latest);
+    const migrated = preparePublicationHistory(s);
+    expect(migrated.publications!.filter((p) => p.assetId === a.id)).toHaveLength(1);
+    const record = findPublicationRecord(migrated.publications!, old.id)!;
+    expect(record.id).toBe(latest.id);
+    expect(record.history?.[0]).toEqual(old);
+    expect(resolvePublicationPreview(record, old.id, "1", true)).toEqual(old);
+    expect(preparePublicationHistory(migrated)).toBe(migrated);
   });
   it("全部按提交时间倒序，待发布优先显示最近的拟发布时间", () => {
     const { s } = workspace();

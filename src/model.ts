@@ -144,7 +144,7 @@ export interface PublicationLink {
   label?: string;
   returnedAt: string;
 }
-export interface Publication {
+export interface PublicationSubmission {
   id: string;
   assetId: string;
   version: number;
@@ -177,6 +177,9 @@ export interface Publication {
   previews: PublicationLink[];
   actualAt?: string;
   actualUrl?: string;
+}
+export interface Publication extends PublicationSubmission {
+  history?: PublicationSubmission[];
 }
 export interface Asset {
   id: string;
